@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import os
 import stat
+import types
 
 import _keyfakes as kf
 import pytest
@@ -191,6 +192,15 @@ def _file(tmp_path, text):
     f.write_text(text)
     f.chmod(0o600)
     return f
+
+
+def test_a_core_with_no_is_key_contact_leaves_it_to_the_vcard(monkeypatch):
+    """Core 2.71's contact has no such field: a key is read, and no key is still none."""
+    monkeypatch.setattr(kf.Contact, "get_snapshot", lambda self: types.SimpleNamespace(address=self.addr))
+    held, bare = kf.Contact(10, "bob@example.org", kf.K1), kf.Contact(11, "bob@example.org")
+    assert keygate.contact_fingerprint(held) == kf.FPR_K1
+    assert keygate.contact_fingerprint(bare) is None
+    assert [(c.id, f) for c, f in keygate.candidates(kf.Account([held, bare]), "bob@example.org")] == [(10, kf.FPR_K1)]
 
 
 def test_candidates_are_exact_address_key_contacts_only():

@@ -1,6 +1,8 @@
 """The setup verbs that need no network: the root, the callers file, the invite, the page."""
 from __future__ import annotations
 
+import threading
+
 import pytest
 from click.testing import CliRunner
 
@@ -121,8 +123,9 @@ def test_cli_invite_before_setup_exits_2(root) -> None:
 class _SetupAccount:
     """The account surface setup() uses; every set_config() is recorded."""
 
-    def __init__(self, configured):
+    def __init__(self, configured, kinds=("Info", "ImapInboxIdle")):
         self.configured, self.set_calls, self.transports = configured, [], []
+        self.kinds, self.did = list(kinds), []
 
     def is_configured(self):
         return self.configured
@@ -135,9 +138,17 @@ class _SetupAccount:
         self.configured = True
 
     def start_io(self):
-        pass
+        self.did.append("start_io")
+
+    def wait_for_event(self):
+        if not self.kinds:
+            threading.Event().wait()        # core has nothing more to say
+        kind = self.kinds.pop(0)
+        self.did.append(kind)
+        return {"kind": kind}
 
     def get_qr_code(self):
+        self.did.append("invite")
         return LINK
 
     def list_transports(self):
@@ -154,3 +165,21 @@ def test_setup_never_sets_the_bot_flag(root, monkeypatch, configured) -> None:
     assert acct.transports == ([()] if not configured else [])
     assert [k for k, _ in acct.set_calls] == ["displayname", "selfstatus"]
     assert all(k != "bot" for k, _ in acct.set_calls)
+
+
+def test_setup_gives_the_invite_after_its_first_look_at_the_mailbox(root, monkeypatch) -> None:
+    """A join sent before that look is old mail to core, and never answered."""
+    acct = _SetupAccount(False)
+    monkeypatch.setattr(account, "_open", lambda create=False: iter([acct]))
+    root.mkdir(mode=0o700)
+    account.setup("Test Agent")
+    assert acct.did == ["start_io", "Info", "ImapInboxIdle", "invite"]
+
+
+def test_setup_says_so_when_the_mailbox_never_answers(root, monkeypatch, capsys) -> None:
+    acct = _SetupAccount(False, kinds=["Info"])
+    monkeypatch.setattr(account, "_open", lambda create=False: iter([acct]))
+    monkeypatch.setattr(account, "FIRST_LOOK_S", 0.05)
+    root.mkdir(mode=0o700)
+    assert account.setup("Test Agent")["invite"] == LINK
+    assert "may have to join again" in capsys.readouterr().err

@@ -312,6 +312,17 @@ def test_link_writes_no_owner_when_the_joiner_holds_no_key(linker, monkeypatch):
     assert r.exit_code == 0 and "NOT approved to call" in r.stderr
 
 
+def test_link_on_a_core_whose_contact_has_no_is_key_contact(linker, monkeypatch):
+    """Core 2.71 took the field away: the joiner's key still makes the owner, and no key still none."""
+    monkeypatch.setattr(_Contact, "get_snapshot", lambda self: types.SimpleNamespace(
+        address="Bea@Phone.example.org", display_name="Bea"))
+    info = account.link(timeout=5, greet=False)
+    assert info["owner"] and info["key"] == _keyfakes.FPR_K1
+    (linker.root / "callers.txt").unlink()
+    monkeypatch.setattr(_Contact, "make_vcard", lambda self: _keyfakes.vcard(OWNER, None))
+    assert not account.link(timeout=5, greet=False)["owner"]
+
+
 def test_link_without_greeting_still_lists_the_owner(linker):
     info = account.link(timeout=5, greet=False)
     assert info["listed"] and not [c for c in linker.calls if c[0] == "send_text"]

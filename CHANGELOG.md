@@ -14,6 +14,25 @@ under the new version.
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-23
+
+### A new install can link its owner again, and the first join is answered
+
+- An install made since 16 December took a new Delta Chat core that no
+  longer says whether a contact holds a key. The person who joined was then
+  never made the owner, `bot install` refused, and nobody could ring the
+  agent. sessionphone now asks for a core below 2.70, and it reads the key
+  itself.
+- `sessionphone setup` gives the invite only after the agent has looked at
+  its mailbox once, about a tenth of a second. Before, a join sent before
+  `link` was online could be taken for old mail and never answered.
+
+### A new install answers a call again
+
+- With cryptography 51, which a new install took, a call was accepted and
+  then rang for ever: the two sides never agreed on a key. sessionphone now
+  asks for a version below 51.
+
 ## [0.4.0] - 2026-11-15
 
 ### A download size and kinds, set on the host, and a fetch for what was left
@@ -2068,6 +2087,7 @@ first PyPI release that carries this change.
   ```bash
   DC_STT_URL=http://127.0.0.1:2023/v1/audio/transcriptions sessionphone bot install
   ```
+
 - **An image sent with typed text now shows its image line** (PHONE-34).
   The bridge used to mail only the typed text and drop the
   `[attachment: NAME (MIME)]` line whenever a message had text

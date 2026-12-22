@@ -120,9 +120,10 @@ def vcard_key(vcard: str) -> bytes | None:
 def contact_fingerprint(contact) -> str | None:
     """The fingerprint of the key CONTACT holds; None if it holds none (an
     address contact) or it cannot be read. An RPC error propagates: the
-    caller refuses on it."""
-    snap = contact.get_snapshot()
-    if not getattr(snap, "is_key_contact", False):
+    caller refuses on it.
+    Core 2.71 took `is_key_contact` away. A field that is not there says
+    nothing: the vCard then decides, and an address contact's has no KEY."""
+    if not getattr(contact.get_snapshot(), "is_key_contact", True):
         return None
     key = vcard_key(contact.make_vcard())
     return fingerprint(key) if key else None
@@ -373,7 +374,7 @@ def candidates(account, addr: str) -> list[tuple[object, str]]:
     for c in account.get_contacts(addr):
         try:
             snap = c.get_snapshot()
-            if (snap.address or "").strip().lower() != addr or not getattr(snap, "is_key_contact", False):
+            if (snap.address or "").strip().lower() != addr:
                 continue
             fpr = contact_fingerprint(c)
         except Exception:   # noqa: BLE001, S112 - an unreadable contact is never a candidate

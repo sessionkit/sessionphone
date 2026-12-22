@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 import urllib.parse
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from importlib import resources
 from typing import Any
 
@@ -23,6 +23,8 @@ from deltachat_rpc_client import Account, DeltaChat, Rpc
 from sessionphone import channels, keygate, paths
 from sessionphone.bridge import dc_env
 from sessionphone.paths import NotConfigured
+
+FIRST_LOOK_S = 30.0     # setup waits this long at most for its first look at the relay's mailbox
 
 
 def server_path() -> str:
@@ -102,6 +104,31 @@ def address(account: Account) -> str:
     return str(account.get_config("addr") or "")
 
 
+def _wait_for(account: Account, wanted: Callable[[Any], bool], timeout: float | None) -> Any:
+    """The first event WANTED is true of; None when TIMEOUT seconds went by
+    (None: no limit). The wait has a thread of its own: the client's has no timeout."""
+    wake: queue.Queue = queue.Queue(maxsize=1)
+
+    def waiter() -> None:
+        try:
+            while True:
+                ev = account.wait_for_event()
+                if wanted(ev):
+                    wake.put(ev)
+                    return
+        except Exception as exc:  # noqa: BLE001 - a broken rpc must WAKE the caller, never hang it
+            wake.put(exc)
+
+    threading.Thread(target=waiter, daemon=True).start()
+    try:
+        got = wake.get(timeout=timeout)
+    except queue.Empty:
+        return None
+    if isinstance(got, Exception):
+        raise got
+    return got
+
+
 def setup(display_name: str, status: str = "", relay_qr: str | None = None) -> dict[str, Any]:
     """Make this agent's account on a PUBLIC chatmail relay; save and return the invite.
 
@@ -117,6 +144,11 @@ def setup(display_name: str, status: str = "", relay_qr: str | None = None) -> d
     first message (1:1 or group) stays a contact request, which the bot holds
     and flags. The bot turns the flag off at start on an account an older
     setup made (bridge/bot.py, bot_flag_off).
+
+    The invite is given only after this side has looked at its mailbox once.
+    At its first look core takes what is there for old mail and skips it, so a
+    join sent before that look is never answered (a fresh Mac, 23 Dec 2026: the
+    app joined 7 s after `setup`, and `link` waited its whole 2 minutes).
     """
     for account in _open(create=True):
         fresh = not account.is_configured()
@@ -126,6 +158,9 @@ def setup(display_name: str, status: str = "", relay_qr: str | None = None) -> d
         if status:
             account.set_config("selfstatus", status)
         account.start_io()
+        if _wait_for(account, lambda ev: ev["kind"] == "ImapInboxIdle", FIRST_LOOK_S) is None:
+            print(f"sessionphone: the relay's mailbox did not answer in {FIRST_LOOK_S:.0f} s: "
+                  "whoever joins before `link` is online may have to join again", file=sys.stderr)
         link = account.get_qr_code()
         saved = dc_env.invite_file()
         saved.write_text(link + "\n")
@@ -278,26 +313,11 @@ def link(timeout: float | None = 600.0, greet: bool = True) -> dict[str, Any]:
     callers_file = dc_env.callers_file()
     for account in _open():
         account.start_io()
-        wake: queue.Queue = queue.Queue(maxsize=1)
-
-        def waiter(account: Account = account, wake: queue.Queue = wake) -> None:
-            try:
-                while True:
-                    ev = account.wait_for_event()
-                    if ev["kind"] == "SecurejoinInviterProgress" and ev["progress"] == 1000:
-                        wake.put(ev["contact_id"])
-                        return
-            except Exception as exc:  # noqa: BLE001 - a broken rpc must WAKE the caller, never hang it
-                wake.put(exc)
-
-        threading.Thread(target=waiter, daemon=True).start()
-        try:
-            got = wake.get(timeout=timeout)
-        except queue.Empty:
+        done = _wait_for(account, lambda ev: ev["kind"] == "SecurejoinInviterProgress"
+                         and ev["progress"] == 1000, timeout)
+        if done is None:
             return {"joined": False, "timeout": timeout}
-        if isinstance(got, Exception):
-            raise got
-        contact = account.get_contact_by_id(got)
+        contact = account.get_contact_by_id(done["contact_id"])
         snap = contact.get_snapshot()
         addr = str(snap.address).lower()
         was_empty = not read_callers(callers_file)

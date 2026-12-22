@@ -392,6 +392,9 @@ class _SetupAccount:
     def start_io(self):
         pass
 
+    def wait_for_event(self):
+        return {"kind": "ImapInboxIdle"}
+
     def get_qr_code(self):
         return INVITE
 

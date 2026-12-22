@@ -1,6 +1,6 @@
 [project]
 name = "sessionphone"
-version = "0.4.0"
+version = "0.4.1"
 description = "Ring your Claude Code session from your phone over Delta Chat"
 readme = "README.md"
 authors = [
@@ -15,9 +15,11 @@ classifiers = [
 ]
 dependencies = [
     "click>=8.1",
-    # the agent's Delta Chat account; the server binary ships in the wheel
-    "deltachat-rpc-client>=2.61.0",
-    "deltachat-rpc-server>=2.61.0",
+    # the agent's Delta Chat account; the server binary ships in the wheel.
+    # Below 2.70: it renamed fields of the JSON-RPC, and 2.71 took some away.
+    # Raise it only after a call, a join and a message on the new core.
+    "deltachat-rpc-client>=2.61.0,<2.70",
+    "deltachat-rpc-server>=2.61.0,<2.70",
     "segno>=1.6.6",
 ]
 
@@ -38,7 +40,7 @@ media = [
     # `sessionphone web`: one asyncio server for the page and its
     # WebSocket; the passkey checks verify with cryptography directly (no CBOR)
     "websockets>=16,<17",
-    "cryptography>=42",
+    "cryptography>=42,<51",
 ]
 
 # NO `ears` extra (not decided yet). Ears is ours on PyPI as `sessionvoice`

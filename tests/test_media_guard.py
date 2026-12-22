@@ -60,6 +60,7 @@ class Account:
     def get_config(self, k): return self.cfg.get(k)
     def init_transports(self, *a): self.cfg["configured"] = "1"
     def start_io(self): pass
+    def wait_for_event(self): return {"kind": "ImapInboxIdle"}
     def get_qr_code(self): return LINK
     def list_transports(self): return [{"addr": "bot@relay.example"}]
 
