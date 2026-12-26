@@ -105,6 +105,7 @@ def _term(p: subprocess.Popen) -> int:
 
 # ---- (1) at start: a call-live.json older than this bot ----------------------
 
+@pytest.mark.needs_host  # bot.pid's record reads ps
 def test_a_live_file_older_than_the_bot_is_gone_once_it_holds_the_account(tmp_path):
     """The file a bot stopped mid-call left (its `since` an hour before this
     bot started) is removed at start, once this bot holds the account, and
@@ -163,6 +164,7 @@ def test_sigterm_with_no_call_up_stops_the_bot(tmp_path):
 
 # ---- (3) dc-live: a live file older than the running bot ----------------------
 
+@pytest.mark.needs_host  # the process table: the fence runs no ps
 @pytest.mark.parametrize("form", ["launchd", "bot run"])
 def test_dc_live_does_not_report_a_live_file_older_than_the_running_bot(tmp_path, form):
     """The bot runs (its bot.pid is valid), and call-live.json is an hour older
@@ -183,6 +185,7 @@ def test_dc_live_does_not_report_a_live_file_older_than_the_running_bot(tmp_path
         assert (r.returncode, r.stdout.strip()) != (0, str(CALL_ID)), r.stdout
 
 
+@pytest.mark.needs_host  # the process table: the fence runs no ps
 def test_dc_live_reports_a_call_newer_than_the_running_bot(tmp_path):
     """The guard on (3), passing today and to keep passing: a call that
     connected after the bot started is live."""
@@ -199,6 +202,7 @@ def test_dc_live_reports_a_call_newer_than_the_running_bot(tmp_path):
 
 
 
+@pytest.mark.needs_host  # the process table: the fence runs no ps
 def test_dc_live_says_why_a_live_file_older_than_the_running_bot_is_not_live(tmp_path):
     """What dc-live says of such a file: "no call is live" (exit 1, as with no
     file), the reason on stderr; --id prints nothing, so `dc-say --call`

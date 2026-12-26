@@ -15,7 +15,12 @@ loop. The bot links the socket it bound into the call sockets' index,
 finds it whatever the bot's root is. One connection is one exchange:
 
   probe:  mouth -> {"probe": true}\\n
-          bot   -> {"ok": true, "agent": "claude", "profile": "", "calls": [N, ...], "sounds": true}\\n
+          bot   -> {"ok": true, "agent": "claude", "profile": "", "calls": [N, ...],
+                    "silent": {"N": seconds, ...}, "sounds": true}\\n
+          ("calls": the live ones: open, and the caller heard in the last LIVE_SILENT_S
+           (livecall.py). "silent": the open ones that are not, each with the whole
+           seconds since the caller was heard; {} when there is none. A line or a
+           sound that names a silent call by its number is still taken.)
           ("sounds": this bot mixes sounds; a bot without it would take a sound for a line)
 
   a line: mouth -> {"call": N, "rate": 48000, "text": "...", "who": "Claude"}\\n
@@ -66,6 +71,7 @@ import traceback
 import numpy as np
 
 from sessionphone.bridge import dc_env, sockindex
+from sessionphone.bridge.livecall import is_live, silent_for
 
 PROFILE = dc_env.env("PROFILE", "")
 SOCK = dc_env.path("MOUTH_SOCK", "call-mouth.sock")   # under the profile's home: <ROOT>/<PROFILE>/ for a named one
@@ -75,9 +81,22 @@ FRAME_MAX = RATE * 2 * 5           # 5 s of audio in one frame is a broken write
 ECHO_EVERY_S = 0.5                 # hand the echo guard a clip this often
 
 
-def live(manager):
-    """The calls this bot could speak into now, by id."""
+def open_calls(manager):
+    """The calls this bot could speak into now (a peer connection), by id."""
     return sorted(int(k) for k, s in list(manager.sessions.items()) if getattr(s, "pc", None))
+
+
+def live(manager, now=None):
+    """The open calls that are live (livecall.is_live), by id."""
+    now = time.time() if now is None else now
+    return sorted(int(k) for k, s in list(manager.sessions.items()) if is_live(s, now))
+
+
+def silent(manager, now=None):
+    """The open calls that are not live: {"N": whole seconds since the caller was heard}."""
+    now = time.time() if now is None else now
+    return {str(k): int(silent_for(s, now)) for k, s in sorted(manager.sessions.copy().items())
+            if getattr(s, "pc", None) and not is_live(s, now)}
 
 
 def _reply(writer, obj):
@@ -143,8 +162,10 @@ async def serve_one(manager, reader, writer, log=print):
             ended = "refused"
             return
         if hdr.get("probe"):
+            now = time.time()      # one instant: each open call is in exactly one of the two
             _reply(writer, {"ok": True, "agent": dc_env.AGENT, "profile": PROFILE,
-                            "calls": live(manager), "sounds": True})   # the mouth asks before a sound
+                            "calls": live(manager, now), "silent": silent(manager, now),
+                            "sounds": True})   # the mouth asks before a sound
             ended = "probe"
             return
         try:
@@ -160,7 +181,7 @@ async def serve_one(manager, reader, writer, log=print):
             return
         cand = manager.sessions.get(call)
         if cand is None or not getattr(cand, "pc", None):
-            have = live(manager)
+            have = open_calls(manager)
             _reply(writer, {"ok": False, "error": f"call {call} is not live here",
                             "calls": have})
             ended = "refused"

@@ -11,11 +11,14 @@ it, not at the release:
   CHANGELOG.md, and one written for CHANGELOG.md is broken here. "Relative"
   is the link gate's own is_relative, so the two cannot drift;
 - every file git tracks under changelog.d/, at any depth, is
-  changelog.d/README.md or a fragment changelog.d/<TASK-ID>-<slug>.md. It
-  compares paths, so a nested README.md is a stray too, and a file the
-  release would not read is caught here, not left behind at the release;
+  changelog.d/README.md or a fragment: changelog.d/<TASK-ID>-<slug>.md, or
+  changelog.d/<sha>.md, the name `git egg hatch` gives the entry of an egg
+  whose branch names no task. It compares paths, so a nested README.md is a
+  stray too, and a file the release would not read is caught here, not left
+  behind at the release;
 - no two fragments share a task id, the ids compared as numbers. One task
-  writes one fragment, and edits it rather than adding a second.
+  writes one fragment, and edits it rather than adding a second. A fragment
+  the hatch named by sha has no task id, and one egg is one sha.
 
 Each check is a function over its input, run on the live tree and on a
 planted bad case, so each is shown to go red.
@@ -35,8 +38,14 @@ import test_pypi_readme as pypi_readme  # its link_targets: the prose's links, c
 ROOT = _changelog.ROOT
 README = "changelog.d/README.md"
 # changelog.d/<TASK-ID>-<slug>.md: an upper-case tracker prefix, a number,
-# then a lower-case slug of words joined by single hyphens.
-FRAGMENT = re.compile(r"changelog\.d/(?P<id>[A-Z][A-Z0-9]*-\d+)-[a-z0-9]+(?:-[a-z0-9]+)*\.md")
+# then a lower-case slug of words joined by single hyphens. Or
+# changelog.d/<sha>.md, which nobody writes by hand: `git egg hatch` files an
+# egg's changelog text there when its branch names no task, as
+# `git rev-parse --short=12` of the egg's commit: twelve lower-case hex
+# digits, more only where twelve are not unique, forty at most. The release
+# collects both (release.fragment_paths: every *.md but the README).
+FRAGMENT = re.compile(
+    r"changelog\.d/(?:(?P<id>[A-Z][A-Z0-9]*-\d+)-[a-z0-9]+(?:-[a-z0-9]+)*|[0-9a-f]{12,40})\.md")
 
 
 def parse_faults(paths: list[Path]) -> list[str]:
@@ -68,9 +77,10 @@ def name_faults(tracked: list[str]) -> list[str]:
 
 
 def task_id(path: str) -> tuple[str, int] | None:
-    """A fragment's task id as (prefix, number), so PHONE-07 is PHONE-7."""
+    """A fragment's task id as (prefix, number), so PHONE-07 is PHONE-7.
+    None for a fragment the hatch named by sha: it has no task."""
     m = FRAGMENT.fullmatch(path)
-    if not m:
+    if not m or m.group("id") is None:
         return None
     prefix, _, number = m.group("id").rpartition("-")
     return prefix, int(number)
@@ -216,6 +226,13 @@ def test_the_link_check_passes_what_is_not_a_relative_link(tmp_path, text):
     "changelog.d/PHONE-9-x--y.md",
     "changelog.d/PHONE-9-x-.md",
     "changelog.d/.DS_Store",
+    "changelog.d/3930aa792ec.md",        # eleven hex digits: one short of the hatch's
+    "changelog.d/3930AA792ECC.md",       # git prints a sha in lower case
+    "changelog.d/3930aa792ecg.md",       # twelve characters, not all hex
+    "changelog.d/" + "a" * 41 + ".md",   # longer than a sha
+    "changelog.d/3930aa792ecc-x.md",     # a sha is the whole name, with no slug
+    "changelog.d/3930aa792ecc.markdown",
+    "changelog.d/sub/3930aa792ecc.md",
 ])
 def test_the_name_check_refuses_a_planted_stray(path):
     assert name_faults([README, "changelog.d/PHONE-1-good.md", path]) == [path]
@@ -226,16 +243,19 @@ def test_the_name_check_refuses_a_planted_stray(path):
     "changelog.d/PHONE-239-changelog-fragments.md",
     "changelog.d/SK-1000-a-b-c.md",
     "changelog.d/PHONE-12-fix-2fa.md",
+    "changelog.d/3930aa792ecc.md",       # as `git egg hatch` filed them on master,
+    "changelog.d/74ff92b75fac.md",       # f1a3404 and ecd79ed: the egg's sha, twelve digits
+    "changelog.d/" + "0123456789abcdef" * 2 + "01234567.md",  # all forty
 ])
 def test_the_name_check_passes_a_fragment(path):
     assert name_faults([README, path]) == []
 
 
 def test_every_name_the_check_passes_is_one_the_release_collects(tmp_path):
-    for name in ("PHONE-9-x.md", "SK-1000-a-b-c.md"):
+    for name in ("PHONE-9-x.md", "SK-1000-a-b-c.md", "3930aa792ecc.md"):
         _plant(tmp_path, name, GOOD)
     collected = [p.name for p in _changelog.fragments(tmp_path / "changelog.d")]
-    assert sorted(collected) == ["PHONE-9-x.md", "SK-1000-a-b-c.md"]
+    assert sorted(collected) == ["3930aa792ecc.md", "PHONE-9-x.md", "SK-1000-a-b-c.md"]
     assert name_faults([f"changelog.d/{n}" for n in collected]) == []
 
 
@@ -247,6 +267,17 @@ def test_every_name_the_check_passes_is_one_the_release_collects(tmp_path):
 ])
 def test_the_id_check_refuses_two_planted_fragments_for_one_task(paths, shared):
     assert shared_ids(["changelog.d/PHONE-1-good.md", *paths]) == shared
+
+
+def test_a_fragment_the_hatch_named_by_sha_has_no_task_id():
+    """Two of them share nothing, and a task's two fragments beside them are
+    still caught."""
+    assert task_id("changelog.d/3930aa792ecc.md") is None
+    assert task_id("changelog.d/PHONE-9-x.md") == ("PHONE", 9)
+    by_sha = ["changelog.d/3930aa792ecc.md", "changelog.d/74ff92b75fac.md"]
+    assert shared_ids(by_sha) == []
+    assert shared_ids([*by_sha, "changelog.d/PHONE-9-x.md", "changelog.d/PHONE-9-y.md"]) == [
+        "changelog.d/PHONE-9-x.md, changelog.d/PHONE-9-y.md"]
 
 
 def test_the_id_check_passes_distinct_ids():

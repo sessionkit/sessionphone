@@ -8,7 +8,7 @@
     sessionphone avatar [PATH | --clear]  show, set or clear the bot's picture
     sessionphone channels [list|add NAME TARGET|seed]  where the bot may send
     sessionphone channels rejected [--profile public]  who the public bot turned away
-    sessionphone bot install [--owner ADDR [--owner-key FPR]] [--forget KEY]  run the resident bot under launchd
+    sessionphone bot install [--owner ADDR [--owner-key FPR]] [--forget KEY]  keep the resident bot running (launchd, systemd)
     sessionphone bot status|uninstall|run
     sessionphone bot migrate [--dry-run]  move the old default root into ~/.sessionkit/phone/state
     sessionphone web [--port --root --origin --tls --host --legs --mail-to --heard-dir]
@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import os
 import pathlib
-import plistlib
 import shlex
 import sys
 
@@ -41,6 +40,7 @@ from sessionphone import (
     seat,
     service,
     settings,
+    systemd,
 )
 from sessionphone.bridge import dc_env
 
@@ -52,12 +52,12 @@ def _fail(exc: Exception, code: int) -> None:
     sys.exit(code)
 
 
-def _need_launchd(verb: str) -> None:
-    """The launchd verbs' first step: on a host without launchd, one plain
+def _need_manager(verb: str) -> None:
+    """The job verbs' first step: on a host without launchd or systemd, one plain
     line naming the verb (it carries its own `sessionphone` prefix), exit 2."""
     try:
-        service.need_launchd(verb)
-    except service.NoLaunchd as exc:
+        service.need_manager(verb)
+    except service.NoManager as exc:
         click.echo(str(exc), err=True)
         sys.exit(2)
 
@@ -123,6 +123,12 @@ def setup(name: str, status: str, relay: str | None) -> None:
     if box.path is not None:
         click.echo(f"hear:    {seat.hear_line(box.name, os.environ)}")
     _setup_hearing(name)
+    # what setup alone leaves undone: the invite works only while something holds the account
+    if account.read_owner() is None:
+        click.echo("next:    sessionphone link, and while it waits open the invite above in the "
+                   "VoiceMode or the Delta Chat app")
+    else:
+        click.echo("next:    sessionphone bot install, unless `sessionphone bot status` says it runs")
 
 
 def _setup_hearing(name: str) -> None:
@@ -247,6 +253,8 @@ def link(timeout: float, no_greet: bool) -> None:
         elif info.get("channels_problem"):
             click.echo(f"sessionphone: NOT listed in {info['channels']}: {info['channels_problem']}",
                        err=True)
+        click.echo("next:    sessionphone bot install, so the agent gets your messages and takes "
+                   "your calls")
     elif info.get("key_problem"):
         click.echo(f"sessionphone: joined: {who}, but NOT approved to call: {info['key_problem']}",
                    err=True)
@@ -725,7 +733,7 @@ def bot(ctx: click.Context) -> None:
                    "after --hear-here again. Never done unless asked")
 @click.option("--replace", "replace", multiple=True, metavar="NAME",
               help="retire bot NAME, which phone.json records on this bot's root (one Delta "
-                   "Chat account): boot out its launchd job, remove its plist, and forget it in "
+                   "Chat account): stop its job, remove the job's file, and forget it in "
                    "phone.json. Without it, install refuses while another bot is recorded on "
                    "the same root. Repeatable")
 @click.option("--force", is_flag=True,
@@ -735,11 +743,13 @@ def bot_install(owner: str | None, forget: tuple[str, ...], registry: str | None
                 hear_here: bool = False, replace: tuple[str, ...] = (),
                 owner_key: str | None = None, force: bool = False,
                 sets: tuple[str, ...] = ()) -> None:
-    """Run the bot as this user's launchd job, now and at every login.
+    """Keep the bot running, now and at every login: this user's launchd job
+    on a Mac, or systemd unit on Linux.
 
-    macOS only: on a host without launchd (Linux, or a PATH with no
-    launchctl), it refuses first (exit 2, writing nothing) in one line that
-    points at `sessionphone bot run`, the bot in the foreground.
+    On a host with neither (a container, or a Mac's PATH with no launchctl)
+    it refuses first (exit 2, writing nothing) in one line that points at
+    `sessionphone bot run`, the bot in the foreground. What this help says of
+    launchd and the plist holds for systemd and the unit.
 
     DC_* variables set in this shell are carried into the job, and so are
     sessionmail's mail-route settings (SESSIONMAIL_SENDMAIL, _RELAY_DOMAIN,
@@ -807,8 +817,9 @@ def bot_install(owner: str | None, forget: tuple[str, ...], registry: str | None
     --force`, then the call. A call is live when the bot writes its
     call-live.json and that bot is running (its bot.pid, as dc-live reads it)
     and started before the call. A file left by a bot that has gone, or by an
-    earlier bot, is no call. The files are the ones the installed job's plist
-    names. --force restarts it anyway, and the call drops.
+    earlier bot, is no call. With no such file, the running bot is asked on its
+    call-mouth.sock: an open call, or no readable answer, refuses too. The files
+    are the ones the installed job's plist names. --force restarts it anyway, and the call drops.
     Refused (exit 2, writing nothing) when DC_STT_URL names no model: its
     kind is unknown and DC_STT_MODEL is unset (tag the URL or set the model).
     Refused too (exit 2, writing nothing) when this environment lacks the
@@ -856,7 +867,7 @@ def bot_install(owner: str | None, forget: tuple[str, ...], registry: str | None
     NO: every spoken reply would go to the caller as chat text, and it shows
     the fix.
     """
-    _need_launchd("bot install")        # FIRST: no launchd, no job to install; nothing is written
+    _need_manager("bot install")        # FIRST: nobody to keep the job; nothing is written
     try:
         media.require("bot install")    # then the pack: a refusal writes no plist, no channels seed
     except media.Missing as exc:
@@ -876,7 +887,8 @@ def bot_install(owner: str | None, forget: tuple[str, ...], registry: str | None
         p, unsaved = exc.plist, exc
     except (paths.NotConfigured, paths.Unsafe, service.NoMailHost, service.NoSTTModel,
             service.ProfileFiles, service.NoCallers, service.NoChannels, service.LegacyCarryOver,
-            service.NoSigner, service.NoBox, service.CallLive, settings.Bad) as exc:
+            service.NoSigner, service.NoBox, service.CallLive, service.NoEntry, systemd.BadPath,
+            settings.Bad) as exc:
         _fail(exc, 2)
         return
     except Exception as exc:  # noqa: BLE001 - the operator gets launchctl's (or sessionmail's) reason
@@ -953,9 +965,8 @@ def _job_env(plist: pathlib.Path) -> tuple[dict | None, Exception | None]:
     """The environment launchd runs the bot with, read back from the plist just
     installed: -> (env, None), or (None, why it could not be read)."""
     try:
-        with open(plist, "rb") as fh:
-            return plistlib.load(fh).get("EnvironmentVariables") or {}, None
-    except (OSError, plistlib.InvalidFileException, AttributeError) as exc:
+        return service.read_job(plist).get("EnvironmentVariables") or {}, None
+    except (OSError, ValueError, AttributeError) as exc:
         return None, exc
 
 
@@ -1041,10 +1052,10 @@ def _which_bot(verb: str) -> tuple[str, str | None]:
               help="stop the bot even while a call is live: the call drops. Without it, "
                    "uninstall refuses while one is up")
 def bot_uninstall(force: bool = False) -> None:
-    """Stop the bot and remove its launchd job, and any job sessionphone 0.1.0
-    left for it under the old label. The account stays.
+    """Stop the bot and remove its job (launchd's or systemd's), and any job
+    sessionphone 0.1.0 left for it under the old label. The account stays.
 
-    macOS only, as `bot install` is: without launchd it refuses (exit 2) and
+    On a host with neither it refuses (exit 2), as `bot install` does, and
     points at `sessionphone bot run`.
 
     Refused (exit 2, stopping and removing nothing) while a call is live on
@@ -1056,7 +1067,7 @@ def bot_uninstall(force: bool = False) -> None:
     records, else the harness vendor's word (`session agent default`), else
     claude; with two or more recorded and no name, it refuses (exit 2). With
     no name in this shell, its first line, `bot:`, says which it picked."""
-    _need_launchd("bot uninstall")
+    _need_manager("bot uninstall")
     name, picked = _which_bot("bot uninstall")
     if picked:
         click.echo(picked)
@@ -1065,7 +1076,10 @@ def bot_uninstall(force: bool = False) -> None:
     except service.CallLive as exc:
         _fail(exc, 2)
         return
-    for line in said or ["no launchd job was installed"]:
+    except systemd.NotStopped as exc:
+        _fail(exc, 1)
+        return
+    for line in said or [f"no {service.job_words()[0]} was installed"]:
         click.echo(line)
 
 
@@ -1152,8 +1166,8 @@ def _dc_tools() -> None:
 def bot_status() -> None:
     """Is the bot installed, loaded and running? Exit 0 running, 1 not.
 
-    macOS only, as `bot install` is: without launchd it refuses (exit 2) and
-    points at `sessionphone bot run`.
+    On a host with no launchd and no systemd it refuses (exit 2), as `bot
+    install` does, and points at `sessionphone bot run`.
 
     With the job installed, a `hearing:` line says whether the STT at the
     job's DC_STT_URL answers a half-second test clip (capped at a few
@@ -1188,7 +1202,7 @@ def bot_status() -> None:
     name in this shell, a `bot:` line says which), and its log is the one its
     plist names, else the one under the root: this shell's SESSIONPHONE_ROOT,
     else the one phone.json keeps, else the default (paths.root)."""
-    _need_launchd("bot status")
+    _need_manager("bot status")
     name, picked = _which_bot("bot status")
     st = service.status(name)
     click.echo(f"job:     {st['label']} ({'installed' if st['installed'] else 'not installed'})")
@@ -1224,29 +1238,49 @@ def bot_status() -> None:
 
 
 @bot.command("run", context_settings=CTX)
-def bot_run() -> None:
-    """Run the bot in the foreground, for a test. Ctrl-C stops it.
+@click.argument("name", required=False)
+def bot_run(name: str | None = None) -> None:
+    """Run the bot in the foreground (a test; Ctrl-C stops it), and as the
+    launchd job: the job `bot install` writes runs `sessionphone bot run NAME`.
 
-    The bot is the one install would pick (as `bot uninstall` says):
-    DC_AGENT, else this session's durable seat, else the one bot
-    ~/.sessionkit/phone/settings/phone.json records, else the harness
-    vendor's word (`session agent default`), else claude; with two or more
-    recorded and no name, it refuses (exit 2). With no name in this
+    It execs this venv's interpreter as the bot, by its role name
+    <venv>/libexec/session-phone, re-making that link first when it is missing
+    or stale (a uv rebuild drops it), so ps shows session-phone. Where the link
+    cannot be made it execs the plain interpreter. Same pid, same command line
+    as the bot always had: `<link> -m sessionphone.bridge.bot NAME`.
+
+    Without the media pack it refuses (exit 2), unless DC_CALLS=off. The
+    launchd job's `bot run` (media.job_started) does not: it execs the bot,
+    which comes online for chat and refuses each call itself.
+
+    NAME is the bot, as DC_AGENT=NAME names it; a DC_AGENT that names another
+    bot refuses (exit 2). Without NAME, the bot is the one install would pick
+    (as `bot uninstall` says): DC_AGENT, else this session's durable seat,
+    else the one bot ~/.sessionkit/phone/settings/phone.json records, else the
+    harness vendor's word (`session agent default`), else claude; with two or
+    more recorded and no name, it refuses (exit 2). With no name in this
     shell, its first line, `bot:`, says which it picked."""
     try:
         media.require("bot run")
     except media.Missing as exc:
         _fail(exc, 2)
         return
+    if name:
+        given, was = name.strip().lower(), (os.environ.get("DC_AGENT") or "").strip().lower()
+        if was and was != given:
+            _fail(Exception(f"`bot run {name}` names bot {given}, but DC_AGENT in this shell names "
+                            f"{was}: unset DC_AGENT, or give the same name."), 2)
+            return
+        os.environ["DC_AGENT"] = given      # NAME is DC_AGENT=NAME: the same picking rules
     name, picked = _which_bot("bot run")
     if picked:
         click.echo(picked)
-    # bot.py takes argv[1] as the agent when DC_AGENT is unset; here argv[1] is "bot"
+    sys.stdout.flush()      # the exec drops Python's buffers
+    sys.stderr.flush()
+    # bot.py takes argv[1] as the agent when DC_AGENT is unset; set it anyway, the bot reads it first
     os.environ["DC_AGENT"] = name
-    dc_env.bind_agent()     # AGENT, ADDR, MAILTO: this bot's, whatever read them first
-    from sessionphone.bridge import bot as bridge_bot  # heavy: WebRTC, only when asked
-
-    bridge_bot.main()
+    os.environ.pop(media.JOB_VAR, None)     # the job's marker is bot run's, not the bot's children's
+    service.exec_bot(name)     # does not return: the process becomes the bot
 
 
 # ---- sessionphone web: a browser tab as a call device ----------------------
@@ -1422,3 +1456,21 @@ def app_build(name: str, out: pathlib.Path | None) -> None:
         _fail(exc, 1)
         return
     click.echo(str(written))
+
+
+@app_.command("view", context_settings={**CTX, "ignore_unknown_options": True, "allow_extra_args": True})
+@click.pass_context
+def app_view(ctx: click.Context) -> None:
+    """Feed a seat's session into the Session View app: one version for all.
+
+    Runs the follower that ships here, with the page that ships here, so
+    every seat sends the same app. Its arguments pass through whole:
+
+        sessionphone app view LOG --follow --state DIR --channel owner \
+          --channels-file FILE --title "Wren 13:00" --session ID --pid PID
+
+    `sessionphone app view -- --help` lists them.
+    """
+    from sessionphone.view import follower
+
+    raise SystemExit(follower.main(list(ctx.args)))

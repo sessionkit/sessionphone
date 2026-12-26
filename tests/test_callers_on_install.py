@@ -43,7 +43,6 @@ def rig(monkeypatch, tmp_path, launchd, given_seat):
     monkeypatch.setenv("SESSIONPHONE_ROOT", str(root))
     monkeypatch.setattr(service.paths, "ensure_private", lambda *a, **k: None)
     monkeypatch.setattr(service, "plist_path", lambda name=None: tmp_path / "job.plist")
-    monkeypatch.setattr(service, "named_python", lambda: "/venv/libexec/session-phone")
     monkeypatch.setattr(dc_env.socket, "getfqdn", lambda: "mac.example.net")
     return launchd
 

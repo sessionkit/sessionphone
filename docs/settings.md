@@ -146,7 +146,13 @@ shell, then the file, then the default) and says which it took:
   uninstall` works past a file that cannot be read. With no name in your
   shell, a file that cannot be read, or two bots recorded, refuses (exit 2).
 - **`bot run`** runs the bot install would pick, in the foreground, and
-  says which with a `bot:` line when your shell names none.
+  says which with a `bot:` line when your shell names none. `bot run NAME`
+  is the same as `DC_AGENT=NAME sessionphone bot run`; with a `DC_AGENT`
+  that names another bot it refuses (exit 2). The launchd job runs
+  `sessionphone bot run NAME` with `SESSIONPHONE_JOB` set to `1`, which
+  `bot install` writes into the job and is no setting: with it, a calls-on
+  bot whose media pack is gone starts for chat and refuses each call, where
+  a `bot run` typed in a shell refuses (exit 2).
 - **The `dc-*` tools** (`bin/dc-env`) and the bot's own settings module
   (`bridge/dc_env.py`) pick the same bot. With no `DC_AGENT` in your shell,
   each tool says which on stderr (`dc-say: bot ada (...)`). The bot's
@@ -372,6 +378,154 @@ never the default profile's.
 - `DC_CHANNELS_FILE` is dropped the same way, then the list is built as
   above.
 
+### The demo profile
+
+`DC_PROFILE=demo` is a third kind of profile: a bot that **any stranger may
+chat with and ring**. It is for a demo contact, such as the one an app
+reviewer is given. It is the only profile that lets a stranger in, so it
+holds nothing a stranger could reach.
+
+- **No agent.** Nothing is mailed, to an agent or to anyone, and no outbox
+  is read, so no `dc-*` tool can make it send. It needs no `message`
+  binary, no signer and no agent box.
+- **Chat:** each encrypted message in a 1:1 chat gets one fixed reply, which
+  says what the demo is and to tap the call button. The message's text, files
+  and sender are never read. A message that is not encrypted is not answered
+  and not marked read: its sender is whoever the mail says. A group is never
+  accepted or answered, a bot is not answered, and one chat is answered at
+  most once in 20 s and 12 times an hour; all chats together 30 times a
+  minute and 600 times an hour.
+- **A welcome:** whoever joins by the invite link gets one fixed line, which
+  says what the demo is and to tap the call button: once an hour to a chat,
+  ten times a minute and 500 times an hour to all.
+- **A sample session:** the first of these texts a chat gets carries a small
+  app, the Session View, with a made-up session in it: what you would see of
+  an agent of your own. It is part of that message, so it counts as no answer
+  of its own, and nothing sent to it is read. The account's status starts
+  "Agent on VoiceMode", so the VoiceMode app shows the demo as an agent.
+- **The invite link's own join is not the demo's.** The mail library runs
+  the join by itself. Its first step is taken unencrypted, from any address,
+  when it carries the number in the public link, and the library may answer
+  it with one mail to that address. So anyone who has the link can make the
+  account send mail to an address of his choosing. None of the limits here
+  counts that mail: the relay's own send limit is its only cap.
+- **Calls:** any 1:1 chat may ring it: one that joined by the invite link,
+  one whose first encrypted message it answered, or one it has deleted since,
+  which rings as a contact request and is accepted by its ring. Thirty calls
+  at once and one a chat.
+  It greets the caller, then says back what it hears ("I heard: ..."), and
+  ends the call after three minutes. One chat has two calls answered in ten
+  minutes, and all chats together 600 an hour, which is thirty lines never
+  free: the speech-to-text behind a call is the host's own. A caller past one
+  of these limits is told so in the chat, with when to ring again, and the
+  ring is ended; six such lines an hour to one chat, twenty a minute and 600
+  an hour to all. A call the relay gives no address asks once more; refused
+  again, its caller is told to ring again, and the call is ended. A ring that
+  is not encrypted is not answered, and nothing is said to it.
+  Nothing is recorded, no transcript is written, and the call's folder is
+  removed at hang-up.
+- **Its log** names chats and calls by number. A call's lines keep a count
+  of characters in place of the words.
+- **It keeps a chat for an hour:** a chat and its contact (the stranger's
+  address) are deleted an hour after the chat's last message or call, since
+  the limits above are counted by chat. A chat with no message in it, such
+  as that of someone who opened the invite link and wrote nothing, is
+  deleted an hour after the demo first finds it, which is within a minute.
+  A group, and a first message that is not encrypted, are deleted at once.
+  The account also deletes each message from this device six minutes after
+  it arrives. The mail library keeps two things past all of that: the
+  stranger's key, which has his address in it, and a row for each time he
+  opened an app in the chat. Every start deletes those, and the demo starts
+  again at least once a day.
+- **It keeps no file:** what a stranger sends is emptied within two minutes,
+  its name kept with nothing in it, and at every start.
+- **It needs a small volume of its own,** 2 GB at most, such as a disk image
+  mounted for it, and refuses to start on a larger one: whoever writes to it
+  can fill what it writes to. At 40 percent full it ends itself with exit 5,
+  a call up or not, and the next start deletes everything and cuts `bot.log`
+  to its last megabyte. Much over half
+  full there would be no room left to clear it in. More than one exit 5 in a
+  day is worth a look.
+- **What it can delete only at a start:** the address of someone who began
+  the invite link's join and never finished it, of a sender whose mail made
+  no chat, and of a group's past member. The mail library keeps these where
+  no running demo can list them. Every start deletes them, with every chat
+  and contact a stopped run left. So the demo ends itself a day after its
+  start, as soon as no call is up, with exit 4: run it under launchd, or
+  anything else that starts it again. Until that start, such an address is
+  kept, for a day at most under launchd.
+
+It calls itself Polly: each start sets the account's display name, and writes
+the invite saved in `<root>/demo/invite.txt` again when that ends in another
+name. A link given out before still works, though the new one differs from it
+in its `s=` too: the mail library puts a new number there each time.
+
+It runs only on a root of its own, and refuses to start otherwise:
+
+- on a root that holds a `callers.txt` or a `channels.txt`, in the root or
+  in `<root>/demo/`: those are a real bot's files;
+- when the environment sets any `DC_` name it does not take. It takes
+  `DC_ROOT`, `DC_PROFILE`, `DC_AGENT`, `DC_NAME`, `DC_LOG`, the voice
+  (`DC_VOICE`, `DC_VOICES_ROOT`, `DC_TTS`, `DC_TTS_URL`, `DC_TTS_MODEL`,
+  `DC_KOKORO_URL`, `DC_KOKORO_MODEL`, `DC_APPLE_VOICE`, `DC_FFMPEG`), the
+  hearing (`DC_STT_URL`, `DC_STT_MODEL`), `DC_STUN_RTO` and `DC_GATE`. A setting that
+  opens a door on another profile (`DC_HEARD`, `DC_EARS`, `DC_XDC_IN`) is a
+  refusal here;
+- with no gate at `DC_GATE`, with another server in its place, or with a
+  gate for another relay than the account's. The gate
+  is a process of its own that carries the demo's mail and calls to one
+  relay and nowhere else, so a demo turned against you cannot reach your
+  other machines. `setup` needs it too.
+
+Start its gate, make its account on the gate's relay, then run it:
+
+```bash
+python -m sessionphone.bridge.demogate RELAY    # leave it running
+export DC_ROOT=<new folder> DC_PROFILE=demo DC_GATE=127.0.0.1:8896
+sessionphone setup --relay DCACCOUNT:RELAY
+sessionphone bot run NAME
+```
+
+The gate alone is no fence: a demo that nothing holds can go round it. Run
+the demo where `127.0.0.1` is all it can reach, under `sandbox-exec` on a
+Mac.
+
+Do not run `sessionphone link` on it: a demo has no owner, and the
+`callers.txt` that `link` writes stops it from starting. The default and
+public profiles are unchanged by it.
+
+**Give it a door to the speech server that does only what a demo needs.**
+The demo's process is the one a stranger's mail and audio are aimed at, and
+a speech server does more than speak and hear: it loads and unloads models,
+and can clone a voice from a file. `python -m sessionphone.bridge.demoproxy`
+listens on `127.0.0.1:8895` and sends two requests on to the server on
+`127.0.0.1:8890`, each written by itself:
+
+- a line to say, of 400 characters at most, in its own model and voice
+  (`af_sky`): a `DC_VOICE` the demo is given is not passed on. The line's
+  samples come back, in a wav the proxy writes;
+- a call's chunk to hear: its samples, in a wav the proxy writes, with its
+  own model. One field comes back, the text.
+
+Every other path and method is 404. It refuses a request with no length or
+one too large before it reads it, counts an hour's audio (the demo's 600
+calls of three minutes) and an hour's characters, holds sixty requests at
+once, and says nothing of the server's when the server fails. A chunk costs
+a second at least and a line twenty characters, so an hour holds 108000 of
+each at most, however short. Its log says sizes and times, never a word,
+and takes 120 lines a minute: the rest are counted. Point the demo at it:
+
+```bash
+DC_TTS=server
+DC_TTS_URL=http://127.0.0.1:8895/v1/audio/speech
+DC_KOKORO_URL=http://127.0.0.1:8895/v1/audio/speech
+DC_STT_URL=mlx-audio+http://127.0.0.1:8895/v1/audio/transcriptions
+```
+
+Then let the demo's process reach that port and not the server's, by a
+sandbox profile or a firewall rule: the proxy is a wall only when the port
+behind it is closed to the demo.
+
 ## Chat
 
 | Key | Type | Default | What it does |
@@ -380,9 +534,13 @@ never the default profile's.
 | `DC_IMAGE_TEXT` | `on`/`off` | `on` | read the text in a posted image (macOS Vision) and mail it with the image, fenced as untrusted |
 | `DC_XDC_IN` | path | unset | a file each app tap is written to, one JSON line each. Unset, each tap is mailed |
 | `DC_XDC_RT_IN` | path | unset | a file for an app's realtime data. Unset, the data is counted and dropped. Never the same file as `DC_XDC_IN` |
+| `DC_XDC_APPS` | path | unset | the app registry: a TOML file of `[app.NAME]` rows, each sending that app's updates to its own box or file. Unset, no app is registered and core is never asked which app an instance is. See [mini apps](mini-apps.md#passing-an-app-through-to-a-box-or-a-file) |
+| `DC_APPROVAL_CHECK` | program | unset | `kitauth`: judges a signed answer to a request you sent as a file; the chat is told, and nothing is started. Unset, such a file is a file like any. See [approvals](approvals.md) |
+| `DC_APPROVALS` | path | `approvals` in the bot's home | where the bot keeps its own copy of each request, for 30 days. Used only when `DC_APPROVAL_CHECK` is set |
 | `DC_XDC_MATCH` | `key=value,...` | unset | only a JSON payload that matches ANY listed pair is a tap. Values compare as strings |
 | `DC_XDC_FEED_CHATS` | chat ids, comma-separated | none | the chats the heard log may be read out into. List only your own 1:1 chat |
 | `DC_XDC_FEEDS_MAX` | number | `2` | how many feeds may run at once |
+| `DC_XDC_FEED_VIEW_GONE_S` | seconds | `120` | a feed that a Session View bound ends once the view has been gone this long, however it ended. A feed you bind yourself ends only by `--stop` |
 | `DC_OUTBOX_STALE_S` | seconds | `3600` | a job older than this in the outbox when the bot starts makes it refuse to start, so a backlog is never sent late without a person's word |
 
 ## Calls
@@ -401,6 +559,7 @@ never the default profile's.
 | `DC_FLOOR_CAP` | seconds | `6` | how long a reply waits for that quiet on the voice detector alone. Past it, the reply plays anyway, so noise on the line cannot silence the agent, unless the caller's words are still arriving: while words of theirs reached the call's transcript in the last 5 seconds (chunk transcripts that are words, not an echo or a `[COUGH]`; with ears, its finals), the reply keeps waiting for the quiet. Without the ears leg, words arrive about a second after each pause of 0.35 seconds, so a caller who talks for more than about 4 seconds without such a pause can still be talked over at the cap |
 | `DC_FIRST_CALL_WAIT` | `on`/`off` | `on` | while the speech models are still downloading, a call hears a line saying so, then the music file, until it can hear. Off, that first call is silent until the models are in |
 | `DC_WAIT_MUSIC` | path | `<root>/wait-music.opus` | the music for that wait: any audio file the bot can decode. Missing or unreadable, the line repeats every 20 s with the download's progress instead |
+| `DC_NOBODY_LINE` | `on`/`off` | `on` | when no agent is running, a call hears one sentence saying so and the bot hangs up; the agent finds a `MISSED` mail when it is back. A written message is answered with one such sentence, once. An agent that sits at a question in its own window can't hear: a call says so, once a question. `off` treats every call and message as if the agent were there: for an agent that reads its box in a way sessionmail does not know |
 | `DC_HOLD_TURN` | `1`/`0` | `1` | keep a turn open while the caller is still speaking. `0` lets a turn go out while they talk on |
 | `DC_PREVIEWS` | `1`/`0` | `0` | mail the turn so far as a preview while the caller speaks. Needs ears |
 | `DC_BARGE_IN` | `1`/`0` | `1` | stop speaking when the caller talks over the bot: once their words are heard, the line playing is cut. A short murmur such as "yeah" does not cut, though "stop" or "wait" does. Words that sound like the bot's own voice coming back do not cut either. `0` turns it off. Does nothing with `DC_EARS=1` |
@@ -408,7 +567,8 @@ never the default profile's.
 | `DC_HEARD` | `1`/`on`/`true`/`yes` | off | write a call's words into VoiceMode's heard log, for the chats `DC_HEARD_CHATS` lists |
 | `DC_HEARD_CHATS` | chat ids, comma-separated | none | the chats whose calls may write the heard log |
 | `DC_HEARD_PY` | path | `~/.voicemode/bin/voicemode-heard-hook` | the hook that writes the heard log |
-| `DC_STUN_RTO` | seconds | `2.0` | the STUN retry timeout. A public relay's round trip needs more than the library's own 0.5 |
+| `DC_GATE` | `127.0.0.1:PORT` | none | the demo profile's gate, and that profile's alone (see above): the one way it goes online |
+| `DC_STUN_RTO` | seconds | `2.0` | how long a running call waits for each sign that the other side is still there. A public relay's round trip needs more than the library's own 0.5. While a call connects, each path is tried once a second whatever this says, or more often when it is under 1 |
 
 `DC_BARGE_IN` and `DC_BARGE_IN_KEEP_TEXT` have no `PIP_CHAT_` alias.
 
@@ -433,7 +593,7 @@ never the default profile's.
 | `DC_KOKORO_URL` | URL | `http://127.0.0.1:8890/v1/audio/speech` | the server for a Kokoro voice |
 | `DC_KOKORO_MODEL` | text | `mlx-community/Kokoro-82M-bf16` | the Kokoro model |
 | `DC_TTS_URL` | URL | `http://127.0.0.1:8890/v1/audio/speech` | the server for a clone voice |
-| `DC_TTS_MODEL` | text | `mlx-community/Qwen3-TTS-12Hz-1.7B-Base-bf16` | the clone model |
+| `DC_TTS_MODEL` | text | VoiceMode's `VOICEMODE_IMPRESSIONS_MODEL` (the environment's, else the one in `~/.voicemode/voicemode.env`), else `mlx-community/Qwen3-TTS-12Hz-1.7B-Base-4bit` | the clone model |
 | `DC_APPLE_VOICE` | text | the system voice | the voice macOS `say` uses |
 | `DC_FFMPEG` | path | `ffmpeg` on `PATH`, else the Homebrew paths | the `ffmpeg` binary |
 
@@ -481,7 +641,9 @@ read one name and one root. If that question fails, they use `claude` and
 | Key | Type | Default | What it does |
 | --- | --- | --- | --- |
 | `DC_TAKEN_WAIT` | seconds | `10` | how long a tool waits for the bot to take its job. `0` does not wait, except for a job the bot gates, which is always waited for |
+| `DC_WORK_WAIT` | seconds | `60` | how much longer a tool waits when the bot is still at work on its job after `DC_TAKEN_WAIT`. Then it says `NOT CONFIRMED`, exit 4 |
 | `DC_XDC_SUMMARY` | text | unset | `dc-xdc-update`: the short text shown beside the app's icon in the chat |
+| `DC_XDC_FEED_VIEW` | path | unset | `dc-xdc-realtime --feed`: the lock file a running Session View holds, so that its feed ends with it. The view sets it for its own call. You do not set it |
 | `DC_WEB_OUT` | path | `<root>/calllog.html` | `dc-log-web`: the page it writes |
 | `DC_WEB_LINES` | number | `120` | `dc-log-web`: how many log lines the page shows |
 | `DC_PYTHON` | path | set by the console script | the Python a tool runs its package code on. Each `dc-*` command an install puts on the PATH is a console script that sets it to its own interpreter, the one that holds sessionphone, then runs the tool. A checkout's `.venv` comes first, so a tool run from a checkout's `bin/` ignores it. You do not set it |

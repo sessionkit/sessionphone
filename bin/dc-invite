@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # dc-invite CHAT ADDRESS - add a guest to the LIVE call in that chat.
-# The guest is mailed the call root and hears every turn from then on; they
-# talk by mailing the bridge threaded to that root. Standing guests (every call,
-# no invite needed) live in $DC_ROOT/call-guests.txt.
+# ADDRESS is a seat's name on this host (alice), or a full address.
+# The guest is mailed how to hear each turn and how to speak, the mail is To
+# them, and the caller hears "NAME is on the call now." If the mail is refused
+# nobody is added, and the caller hears "I could not reach NAME."
+# Standing guests, copied on every call, live in $DC_ROOT/call-guests.txt; an
+# invite wakes one that is not listening.
 # A guest is opt-in: invited here, or listed as a standing guest.
 # CHAT is a chat number or a channel NAME from the owner's allow-list
 # (channels.txt). A chat that is not listed is REFUSED: exit 3, the list's

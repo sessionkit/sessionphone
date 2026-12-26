@@ -157,14 +157,18 @@ def test_the_fallback_voice_is_macos_say():
     assert "macOS `say`" in _page()
 
 
-def test_the_page_names_no_tmux_or_notmuch_dependency():
+def test_the_page_names_the_one_use_of_tmux_and_no_notmuch():
     flat = _flat(_page())
-    assert "sessionphone uses neither tmux nor notmuch." in flat
-    code = "\n".join(p.read_text(encoding="utf-8", errors="replace")
-                     for d in ("src", "bin") for p in (ROOT / d).rglob("*") if p.is_file()
-                     and p.suffix in ("", ".py", ".sh"))
-    assert not re.search(r"""["'\s]tmux["'\s]""", code)
-    assert not re.search(r"""\[\s*["']notmuch["']""", code)
+    assert "sessionphone does not use notmuch, and reads one thing from tmux" in flat
+    assert "| tmux |" in _section(_page(), "## Optional")
+    code = {p.relative_to(ROOT).as_posix(): p.read_text(encoding="utf-8", errors="replace")
+            for d in ("src", "bin") for p in (ROOT / d).rglob("*") if p.is_file()
+            and p.suffix in ("", ".py", ".sh")}
+    assert [name for name, text in code.items() if re.search(r"""["']tmux["']""", text)] == \
+        ["src/sessionphone/view/follower.py"]
+    runs = re.findall(r"""\bout\(["']tmux["'].*""", code["src/sessionphone/view/follower.py"])
+    assert len(runs) == 1 and '"show-options"' in runs[0] and '"@ask_title"' in runs[0]
+    assert not any(re.search(r"""\[\s*["']notmuch["']""", text) for text in code.values())
 
 
 # --- .github/dependabot.yml ---------------------------------------------------

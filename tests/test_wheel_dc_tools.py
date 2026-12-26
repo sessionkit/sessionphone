@@ -56,7 +56,7 @@ DCBIN = ROOT / "src" / "sessionphone" / "dcbin"
 SHIPPED = {
     "dc-answer", "dc-call", "dc-call-mix", "dc-delete", "dc-dm", "dc-env", "dc-fetch", "dc-hangup",
     "dc-invite", "dc-live", "dc-log", "dc-log-web", "dc-react", "dc-ring", "dc-say",
-    "dc-send-file", "dc-xdc-realtime", "dc-xdc-update",
+    "dc-send-file", "dc-xdc-find", "dc-xdc-realtime", "dc-xdc-update",
 }
 # dc-env is a library the tools source: shipped beside them, never a console script
 ENTRY = SHIPPED - {"dc-env"}
@@ -199,6 +199,7 @@ def test_the_regression_check_catches_an_unshipped_tool(tmp_path):
     assert unshipped(named, SHIPPED) == {}
 
 
+@pytest.mark.needs_host  # an install from the host's uv cache, offline
 @needs_uv
 @pytest.mark.parametrize("how", ["direct", "sdist"])
 def test_the_wheel_ships_exactly_the_tools_byte_for_byte(wheels, how):
@@ -211,6 +212,7 @@ def test_the_wheel_ships_exactly_the_tools_byte_for_byte(wheels, how):
     assert data_scripts(wheels[how]) == []
 
 
+@pytest.mark.needs_host  # an install from the host's uv cache, offline
 @needs_uv
 @pytest.mark.parametrize("how", ["direct", "sdist"])
 def test_the_console_scripts_are_sessionphone_and_the_tools(wheels, how):
@@ -220,6 +222,7 @@ def test_the_console_scripts_are_sessionphone_and_the_tools(wheels, how):
                                             **{n: TARGET for n in ENTRY}}
 
 
+@pytest.mark.needs_host  # an install from the host's uv cache, offline
 @needs_uv
 @pytest.mark.parametrize("how", ["direct", "sdist"])
 def test_the_wheel_ships_the_guide_trail_app(wheels, how):
@@ -293,7 +296,7 @@ sessionphone = "sessionphone.cli:main"
 {tools}
 
 [build-system]
-requires = ["uv_build>=0.11.9,<0.12.0"]
+requires = ["uv_build>=0.11.9,<0.14.0"]
 build-backend = "uv_build"
 """
 
@@ -336,6 +339,7 @@ def run_on(path, tool, root, *args, wait="5"):
                           timeout=60, check=False)
 
 
+@pytest.mark.needs_host  # an install from the host's uv cache, offline
 @needs_uv
 def test_command_v_finds_dc_say(installed, tmp_path):
     """THE BUG (PHONE-314): after a kit install `command -v dc-say` found nothing."""
@@ -344,6 +348,7 @@ def test_command_v_finds_dc_say(installed, tmp_path):
     assert r.returncode == 0 and r.stdout.strip() == str(installed / "dc-say"), r
 
 
+@pytest.mark.needs_host  # an install from the host's uv cache, offline
 @needs_uv
 def test_the_bin_dir_holds_every_tool_and_no_dc_env(installed):
     names = {p.name for p in installed.iterdir()}
@@ -353,6 +358,7 @@ def test_the_bin_dir_holds_every_tool_and_no_dc_env(installed):
         assert os.access(installed / name, os.X_OK), name
 
 
+@pytest.mark.needs_host  # an install from the host's uv cache, offline
 @needs_uv
 @pytest.mark.parametrize("tool,field", [("dc-answer", "answer"), ("dc-hangup", "hangup")])
 def test_an_install_answers_with_its_env_off_path(installed, tmp_path, tool, field):
@@ -366,6 +372,7 @@ def test_an_install_answers_with_its_env_off_path(installed, tmp_path, tool, fie
     assert [strip(j) for j in bot.jobs] == [{field: 12}]
 
 
+@pytest.mark.needs_host  # an install from the host's uv cache, offline
 @needs_uv
 def test_dc_say_replies_from_an_install(installed, tmp_path):
     allow(tmp_path)
@@ -375,6 +382,7 @@ def test_dc_say_replies_from_an_install(installed, tmp_path):
     assert [strip(j) for j in bot.jobs] == [{"chat": "owner", "text": "hi"}]
 
 
+@pytest.mark.needs_host  # an install from the host's uv cache, offline
 @needs_uv
 def test_dc_say_refuses_an_unlisted_chat_from_an_install(installed, tmp_path):
     """The pre-check runs end to end: a chat not on the list is refused, exit 3."""
@@ -384,6 +392,7 @@ def test_dc_say_refuses_an_unlisted_chat_from_an_install(installed, tmp_path):
     assert not (tmp_path / "outbox").exists() or not list((tmp_path / "outbox").glob("*.json"))
 
 
+@pytest.mark.needs_host  # an install from the host's uv cache, offline
 @needs_uv
 @pytest.mark.parametrize("args,code", [((), 1), (("--profile", "nope", "12"), 2)])
 def test_exit_codes_come_through_unchanged(installed, tmp_path, args, code):
@@ -391,12 +400,14 @@ def test_exit_codes_come_through_unchanged(installed, tmp_path, args, code):
     assert r.returncode == code, r.stderr
 
 
+@pytest.mark.needs_host  # an install from the host's uv cache, offline
 @needs_uv
 def test_no_bot_is_not_taken_exit_3(installed, tmp_path):
     r = run_on(f"{installed}:{BARE_PATH}", "dc-hangup", tmp_path, "12", wait="1")
     assert r.returncode == 3 and "NOT TAKEN" in r.stderr, r.stderr
 
 
+@pytest.mark.needs_host  # an install from the host's uv cache, offline
 @needs_uv
 @pytest.mark.parametrize("tool", sorted(ENTRY))
 def test_every_tool_runs_help_from_the_bin_dir(installed, tmp_path, tool):
@@ -419,6 +430,7 @@ def installed_env(link, home):
     return root, {"HOME": str(home), "PATH": f"{link}:{BARE_PATH}", "DC_AGENT": "ada"}
 
 
+@pytest.mark.needs_host  # an install from the host's uv cache, offline
 @needs_uv
 def test_dc_log_reads_the_log_on_an_install(installed, tmp_path):
     """Before: the shebang's python3 had no sessionphone, ModuleNotFoundError."""
@@ -428,6 +440,7 @@ def test_dc_log_reads_the_log_on_an_install(installed, tmp_path):
     assert "text hello from the log" in r.stdout
 
 
+@pytest.mark.needs_host  # an install from the host's uv cache, offline
 @needs_uv
 def test_dc_log_web_writes_the_page_on_an_install(installed, tmp_path):
     root, env = installed_env(installed, tmp_path / "home")

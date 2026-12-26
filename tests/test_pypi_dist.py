@@ -277,6 +277,7 @@ def test_pypi_dist_proceeds_when_the_public_tag_is_the_same_commit(
     assert (repo / "dist" / f"sessionphone-{version}-py3-none-any.whl").exists()
 
 
+@pytest.mark.needs_host  # reads the sibling sessionkit checkout
 @needs_tools
 def test_the_kits_tag_check_refuses_a_public_tag_on_another_commit(clone, tmp_path: Path) -> None:
     """The same refusal through the kit's real script, where a checkout has it."""
@@ -293,6 +294,7 @@ def test_the_kits_tag_check_refuses_a_public_tag_on_another_commit(clone, tmp_pa
     assert not (repo / "dist").exists()  # nothing built
 
 
+@pytest.mark.needs_host  # reads the sibling sessionkit checkout
 @needs_tools
 def test_pypi_dist_builds_from_the_tag_and_checks_both_dists(clone, stub_uv) -> None:
     kit = kit_dir()

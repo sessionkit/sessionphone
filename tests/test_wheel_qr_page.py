@@ -69,6 +69,7 @@ def run_installed(python, code):
     return r.stdout
 
 
+@pytest.mark.needs_host  # an install from the host's uv cache, offline
 @pytest.mark.parametrize("how", ["direct", "sdist"])
 def test_the_wheel_ships_the_page_byte_for_byte(wheels, how):
     with zipfile.ZipFile(wheels[how]) as z:
@@ -76,18 +77,21 @@ def test_the_wheel_ships_the_page_byte_for_byte(wheels, how):
         assert not [n for n in z.namelist() if n.endswith("qr-page.html") and n != MEMBER]
 
 
+@pytest.mark.needs_host  # an install from the host's uv cache, offline
 def test_the_installed_package_is_not_the_checkout(venv_python):
     where = run_installed(venv_python, "import sessionphone; print(sessionphone.__file__)").decode().strip()
     assert Path(where).is_relative_to(venv_python.parent.parent), where
     assert not Path(where).is_relative_to(ROOT), where
 
 
+@pytest.mark.needs_host  # an install from the host's uv cache, offline
 def test_the_installed_package_reads_the_same_page(venv_python):
     got = run_installed(venv_python, "import sys; from sessionphone import account; "
                                      "sys.stdout.buffer.write(account.default_page().encode())")
     assert got == PAGE.read_bytes()
 
 
+@pytest.mark.needs_host  # an install from the host's uv cache, offline
 def test_the_installed_package_prints_the_same_connect_page(venv_python):
     """THE BUG: a wheel had no page of its own path to find, so it printed a
     second, hand-kept page that had drifted from the first."""

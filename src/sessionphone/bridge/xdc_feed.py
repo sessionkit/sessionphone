@@ -9,8 +9,10 @@ reads:
     kind turn, source mic, a real word   -> {"final": TEXT}     replaces the live line
     kind saying, agent == DC_AGENT       -> {"lines": [{"who": "agent", "name": DC_AGENT_NAME, "text": TEXT}]}
 
-Call lines (``source: call``), other agents' sayings and noise turns are not
-fed. Text is flattened and cut to 4000 characters. That cut is display only:
+Call lines (``source: call``) are fed only for this bot's own live call: the
+bot names its device (``call:N``) and a row of any other device, another bot's
+call, is not fed; such a row is read as a mic row is. Other agents' sayings and
+noise turns are not fed. Text is flattened and cut to 4000 characters. That cut is display only:
 the app shows a live line to the owner, and no agent reads this feed. The
 heard log it reads keeps every word.
 
@@ -22,6 +24,13 @@ and resumed at start, each from the END of the heard log: nothing is
 replayed. A binding is dropped when its instance is deleted, after 3 failed
 sends in a row, or when its msg is gone (or no longer passes the gate) at
 resume.
+
+A VIEW'S FEED. A Session View names a lock file when it binds, and holds the
+lock while it runs (viewlock.py). Such a binding ends once that lock has been
+free for ``DC_XDC_FEED_VIEW_GONE_S`` (default 120), and is not resumed at a
+start that finds it free. A binding with no ``view`` in the file was made by
+hand and ends only as above or by a stop job; a bind by hand of a msg a view
+bound makes it one.
 
 THREADS. ``XdcFeed`` is its own daemon thread. It polls the heard files every
 0.1 s and queues payloads per binding; it makes no rpc itself. Every send is
@@ -67,6 +76,7 @@ from collections import deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
+from sessionphone import viewlock
 from sessionphone.bridge import xdc_rt
 from sessionphone.noise import no_real_word
 from sessionphone.web import turns
@@ -80,6 +90,8 @@ MAX_TEXT = 4000             # display only: characters per text, and per joined 
 STRIKES = 3                 # consecutive failed sends that drop a binding
 ADVERTISE_BACK_S = 60.0     # at most one advertise-back per msg per this
 DROP_LOG_S = 10.0           # a full queue is logged at most this often per feed
+VIEW_GONE_S = 120.0         # a view's lock free for this long ends its feed
+VIEW_CHECK_S = 5.0          # how often a view's lock is looked at
 ERR_LOG_S = 60.0            # a failure of one kind is logged at most this often
 
 
@@ -103,10 +115,26 @@ def cut(text, n: int = MAX_TEXT) -> str:
     return " ".join(str(text or "").split())[:n]
 
 
-def payload_for(rec: dict, agent: str, name: str):
+def live_call_devices(path) -> tuple[str, ...]:
+    """This bot's live call as device strings, from its call-live.json at PATH:
+    ("call:ID",), or () when the file is absent, unreadable or holds no id.
+    Never raises."""
+    try:
+        cid = json.loads(pathlib.Path(path).read_text(encoding="utf-8")).get("call_id")
+    except Exception:       # noqa: BLE001 - no live call is known: none is fed
+        return ()
+    if isinstance(cid, bool) or not isinstance(cid, (int, str)) or not str(cid).strip():
+        return ()
+    return (f"call:{str(cid).strip()}",)
+
+
+def payload_for(rec: dict, agent: str, name: str, calls: frozenset[str] = frozenset()):
     """One heard record -> ("partial", TEXT), ("final", PAYLOAD), ("lines", PAYLOAD),
-    or None when it is not fed."""
+    or None when it is not fed. CALLS: the devices of this bot's live calls; a
+    call row from one of them is fed as a mic row."""
     kind, source = rec.get("kind"), rec.get("source")
+    if source == "call" and rec.get("device") in calls:
+        source = "mic"
     text = cut(rec.get("text"))
     if not text:
         return None
@@ -228,6 +256,9 @@ class Binding:
     adv_at: float = float("-inf")
     sent_at: float = float("-inf")
     sent: int = 0
+    view: str | None = None         # the lock file of the view that bound it; None: bound by hand
+    free_since: float | None = None     # when that lock was first seen free
+    looked_at: float = float("-inf")    # when it was last looked at
     said: dict = field(default_factory=dict)    # log key -> when it was last said
 
 
@@ -244,12 +275,15 @@ class XdcFeed:
                  agent: str, name: str, allowed: Iterable[int] = (), max_feeds: int = 2,
                  files: Callable[[pathlib.Path], list[pathlib.Path]] = turns.heard_files,
                  clock: Callable[[], float] = time.monotonic, poll: float = POLL_S,
-                 rate: float = RATE, cap: int = QMAX):
+                 rate: float = RATE, cap: int = QMAX,
+                 calls: Callable[[], Iterable[str]] = lambda: (),
+                 view_gone: float = VIEW_GONE_S):
         self.sender, self.send, self.advertise, self.log = sender, send, advertise, log
         self.path, self.dir, self.files = pathlib.Path(path), pathlib.Path(directory), files
         self.agent, self.name = agent.strip().lower(), name
         self.allowed, self.max = frozenset(allowed), max(0, int(max_feeds))
         self.clock, self.poll, self.gap, self.cap = clock, poll, 1.0 / rate, cap
+        self.calls, self.view_gone = calls, view_gone
         self.feeds: dict[int, Binding] = {}
         self.lock = threading.RLock()
         self.thread: threading.Thread | None = None
@@ -276,9 +310,10 @@ class XdcFeed:
         with self.lock:
             return sorted(self.feeds)
 
-    def bind(self, mid: int, chat_id: int, msg, feed: str = "heard") -> str:
+    def bind(self, mid: int, chat_id: int, msg, feed: str = "heard", view: str | None = None) -> str:
         """Bind MID (already gated, a webxdc app in CHAT_ID). -> the ack's
-        detail. Raises Refused. Binding a bound msg is ok: 'already feeding'."""
+        detail. Raises Refused. Binding a bound msg is ok: 'already feeding'.
+        VIEW: the lock file a Session View holds; the feed ends with it."""
         why = self.refusal()
         if why is not None:
             raise Refused(why)
@@ -287,16 +322,30 @@ class XdcFeed:
         if chat_id not in self.allowed:
             raise Refused(f"chat {chat_id} is not in DC_XDC_FEED_CHATS, so the heard log may not be "
                           f"read out into it (list only your own 1:1 chat)")
+        if view is not None:
+            try:
+                live = viewlock.held(view)
+            except OSError as e:    # a lock the bot cannot read would never be seen to go
+                raise Refused(f"the view's lock {view} cannot be read ({type(e).__name__}: {e})") from e
+            if not live:
+                raise Refused(f"no running view holds the lock {view}")
         with self.lock:
-            if mid in self.feeds:
-                return f"already feeding msg {mid}"
+            b = self.feeds.get(mid)
+            if b is not None:
+                saved = True
+                if b.view is not None and b.view != view:   # by hand now, or another view's
+                    b.view = view
+                    saved = self._save()
+                b.free_since = None
+                return f"already feeding msg {mid}" + ("" if saved else "; that change is NOT saved")
             if len(self.feeds) >= self.max:
                 raise Refused(f"{len(self.feeds)} feeds are bound already, the most DC_XDC_FEEDS_MAX "
                               f"({self.max}) allows: msg {', '.join(map(str, sorted(self.feeds)))}; "
                               f"stop one first")
-            self.feeds[mid] = self._binding(mid, chat_id, msg, time.strftime("%Y-%m-%dT%H:%M:%S%z"))
+            self.feeds[mid] = self._binding(mid, chat_id, msg, time.strftime("%Y-%m-%dT%H:%M:%S%z"), view)
             saved = self._save()
-        self.log(f"XDC FEED msg {mid}: bound, chat {chat_id}, feed {feed}, heard log {self.dir}")
+        self.log(f"XDC FEED msg {mid}: bound, chat {chat_id}, feed {feed}, heard log {self.dir}"
+                 + (f", until the view holding {view} ends" if view is not None else ""))
         return (f"feeding the heard log into msg {mid} (chat {chat_id}) from now on; realtime is "
                 f"ephemeral: only peers with the app open get it, and nothing confirms delivery"
                 + ("" if saved else "; NOT saved, so it ends at the next restart"))
@@ -330,12 +379,14 @@ class XdcFeed:
 
     # ---- the bindings file ----
 
-    def _binding(self, mid, chat_id, msg, since) -> Binding:
-        return Binding(mid, chat_id, msg, HeardReader(self.dir, self.files), Pending(self.cap), since)
+    def _binding(self, mid, chat_id, msg, since, view=None) -> Binding:
+        return Binding(mid, chat_id, msg, HeardReader(self.dir, self.files), Pending(self.cap), since,
+                       view=view)
 
     def _save(self) -> bool:
         """Write every binding, whole: beside the file, then os.replace, 0600."""
-        rec = {"v": 1, "feeds": [{"msg_id": b.mid, "chat_id": b.chat_id, "feed": "heard", "since": b.since}
+        rec = {"v": 1, "feeds": [{"msg_id": b.mid, "chat_id": b.chat_id, "feed": "heard", "since": b.since,
+                                  **({} if b.view is None else {"view": b.view})}
                                  for b in sorted(self.feeds.values(), key=lambda b: b.mid)]}
         part = self.path.with_name(f"{self.path.name}.{os.getpid()}.part")
         try:
@@ -370,12 +421,16 @@ class XdcFeed:
     def resume(self, vet: Callable[[int], tuple]) -> list[int]:
         """At start, before the thread: every saved binding, vetted again, from
         the END of the heard log. One whose msg is gone, or that no longer
-        passes the gate or DC_XDC_FEED_CHATS, is dropped and said. The file is
-        rewritten. -> the msg ids resumed."""
+        passes the gate or DC_XDC_FEED_CHATS, or whose view is gone, is dropped
+        and said. The file is rewritten. -> the msg ids resumed."""
         with self.lock:
             for f in self.load():
                 mid = f.get("msg_id")
                 if isinstance(mid, bool) or not isinstance(mid, int) or mid in self.feeds:
+                    continue
+                view = None if f.get("view") is None else str(f["view"])
+                if view is not None and self._view_free(mid, view, self.said):
+                    self.log(f"XDC FEED msg {mid}: not resumed, feed stopped (its view is gone)")
                     continue
                 try:
                     msg, chat_id = vet(mid)
@@ -389,11 +444,41 @@ class XdcFeed:
                 if len(self.feeds) >= self.max:
                     self.log(f"XDC FEED msg {mid}: not resumed, feed stopped (DC_XDC_FEEDS_MAX is {self.max})")
                     continue
-                self.feeds[mid] = self._binding(mid, chat_id, msg, str(f.get("since") or ""))
+                self.feeds[mid] = self._binding(mid, chat_id, msg, str(f.get("since") or ""), view)
                 self.log(f"XDC FEED msg {mid}: resumed, chat {chat_id}, from the end of the heard log")
             if self.path.exists() or self.feeds:
                 self._save()
             return sorted(self.feeds)
+
+    # ---- a view's feed ends with it ----
+
+    def _view_free(self, mid: int, view: str, said: dict) -> bool:
+        """Is the lock of the view that bound MID free? A lock that cannot be
+        read is said, and is not free: a live view's feed is never dropped on a guess."""
+        try:
+            return not viewlock.held(view)
+        except (OSError, ValueError) as e:
+            self._once(said, f"view {mid}", f"XDC FEED msg {mid}: its view's lock {view} cannot be read "
+                       f"({type(e).__name__}: {e}); feed kept")
+            return False
+
+    def _view_gone(self, b: Binding) -> bool:
+        """Look at B's view, every VIEW_CHECK_S. -> whether B was dropped: its lock
+        was free at every look for view_gone seconds, so a view started again
+        in that time keeps its feed."""
+        with self.lock:             # a bind may give B another view, or none, meanwhile
+            now = self.clock()
+            if b.view is None or now - b.looked_at < VIEW_CHECK_S:
+                return False
+            b.looked_at = now
+            if not self._view_free(b.mid, b.view, b.said):
+                b.free_since = None
+                return False
+            if b.free_since is None:
+                b.free_since = now
+            if now - b.free_since < self.view_gone:
+                return False
+            return self.unbind(b.mid, f"its view has been gone for {now - b.free_since:.0f} s", only=b)
 
     # ---- the thread ----
 
@@ -427,10 +512,18 @@ class XdcFeed:
         send per binding to the sender."""
         with self.lock:
             feeds = list(self.feeds.values())
+        try:
+            live = frozenset(self.calls()) if feeds else frozenset()    # nothing bound: nothing to ask
+        except Exception as e:      # noqa: BLE001 - no call lines this poll; the rest goes on
+            live = frozenset()
+            self._once(self.said, f"calls {type(e).__name__}",
+                       f"XDC FEED live calls unreadable ({type(e).__name__}: {e}); no call lines fed")
         for b in feeds:
+            if self._view_gone(b):
+                continue
             dropped = 0
             for rec in b.reader.read():
-                p = payload_for(rec, self.agent, self.name)
+                p = payload_for(rec, self.agent, self.name, live)
                 if p is not None:
                     dropped += b.pending.add(*p)
             if dropped:

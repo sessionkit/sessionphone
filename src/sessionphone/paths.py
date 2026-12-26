@@ -150,6 +150,7 @@ def old_root_notice() -> str:
 # never moved or deleted; a reader finds it while it is the only one there.
 BOT_LOG = "bot.log"
 LAUNCHD_LOG = "bot.launchd.log"
+SYSTEMD_LOG = "bot.systemd.log"      # the same, on a Linux whose bot is a systemd unit
 LOG = "log"         # the logs' folder under a root that is not the default
 
 
@@ -300,7 +301,8 @@ def ensure_private(create: bool = False, at: pathlib.Path | None = None) -> None
     r = root() if at is None else at
     if create:
         r.mkdir(parents=True, exist_ok=True, mode=0o700)
-        r.chmod(0o700)
+        if stat.S_IMODE(r.stat().st_mode) != 0o700:     # the demo's fence refuses any change to its root
+            r.chmod(0o700)
         return
     if not r.exists():
         raise NotConfigured(f"no account under {r} - run `sessionphone setup` first")

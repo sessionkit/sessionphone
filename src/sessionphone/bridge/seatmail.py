@@ -71,6 +71,7 @@ from dataclasses import dataclass, field
 
 from sessionphone import settings
 from sessionphone.bridge import dc_env
+from sessionphone.bridge import demo    # the demo profile's name: it mails no seat
 
 TIMEOUT_S = 30
 # The bot's setting -> the variable `message send` signs with (sm _sender.py keyed/sign).
@@ -517,8 +518,17 @@ def send(to: str, subject: str, body: str, *, cc=(), headers: Mapping[str, str] 
 def send_args(a: list[str], body: str, *, environ: Mapping[str, str] | None = None,
               seat: str | None = None, from_name: str | None = None) -> Sent:
     """Run `message` with the arguments A (as args() made them) and BODY on stdin.
-    The spool's retry comes in here: the env is rebuilt now, never stored."""
+    The spool's retry comes in here: the env is rebuilt now, never stored.
+    Under the demo profile nothing is run: it lets any stranger in, so it
+    mails no seat, whatever path asked (bridge/demo.py). kind "demo"."""
     a = list(a)
+    # >>> demo-profile: every send to a seat comes through here (send, the
+    # spool's retry, the web seat's), so this one refusal covers them all.
+    # The profile as bound at import and as the environment has it now: either.
+    if demo.is_demo(dc_env.PROFILE) or demo.is_demo(dc_env.profile(environ)):
+        return Sent(False, "rc=- kind=demo: the demo profile mails nothing to a seat",
+                    kind="demo", args=a)
+    # <<< demo-profile
     exe = MESSAGE or resolve_message(environ)
     if exe is None:
         return Sent(False, "rc=-: no `message` binary (DC_MESSAGE)", kind="exec", args=a)

@@ -257,6 +257,12 @@ class _Account:
     def __init__(self, calls, chans):
         self.calls, self.chans = calls, chans
 
+    def set_config(self, key, value):
+        self.__dict__.setdefault("_config", {})[key] = value
+
+    def get_config(self, key):
+        return self.__dict__.setdefault("_config", {}).get(key)
+
     def start_io(self):
         self.calls.append(("start_io",))
 
@@ -397,7 +403,6 @@ def rig(monkeypatch, tmp_path, launchd, given_seat):
     monkeypatch.setenv("SESSIONPHONE_ROOT", str(r))
     monkeypatch.setattr(service.paths, "ensure_private", lambda *a, **k: None)
     monkeypatch.setattr(service, "plist_path", lambda name=None: tmp_path / "job.plist")
-    monkeypatch.setattr(service, "named_python", lambda: "/venv/libexec/session-phone")
     monkeypatch.setattr(dc_env.socket, "getfqdn", lambda: "mac.example.net")
     launchd.root = r
     return launchd

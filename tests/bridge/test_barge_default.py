@@ -84,7 +84,7 @@ def session(monkeypatch, seconds=30.0):
     s.echo = calls.EchoGuard(spool=None, voicemode=None)
     s.heard = types.SimpleNamespace(saying=lambda *a, **k: None, said=lambda *a, **k: None,
                                     partial=lambda *a, **k: None)
-    s.lines, s.turn_parts, s.turn_pending = [], [], set()
+    s.lines, s.turn_parts, s.turn_pending, s.phrases = [], [], set(), []
     s.turn_timer, s.speaking, s.previews = None, False, None
     s.preview_id, s.chunk_n = None, 0
     s._turn_arm = lambda: None
@@ -311,7 +311,7 @@ def test_a_floor_held_reply_is_not_cut_until_the_cap_releases_it(monkeypatch, lo
 # ---- (viii) at DC_EARS=1 this cut does not run ----
 
 def test_the_ears_path_has_no_barge_in(monkeypatch, logs):
-    """DC_EARS=1 hands finals to _ears_dispatch, which has no echo check and no
+    """DC_EARS=1 hands finals to _ears_dispatch, which has no
     barge-in: the default-on cut is the energy-VAD path's (calls.py says so
     beside BARGE_IN). A cut there comes from the ear leg's listener, not here."""
     assert calls.BARGE_IN is True

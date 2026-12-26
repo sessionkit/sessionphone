@@ -18,7 +18,7 @@ import time
 
 import pytest
 
-from sessionphone import channels
+from sessionphone import channels, seat
 from sessionphone import jobs as jobmod
 from sessionphone.bridge import bot, dc_env, listalert, seatmail
 
@@ -147,6 +147,10 @@ def rig(tmp_path, monkeypatch):
         return Obj(returncode=0, stderr="", stdout=json.dumps(
             {"sent": "yes", "id": f"<{len(r.mails)}.4242.7@host.session-mail>", "notices": []}))
     monkeypatch.setattr(bot.subprocess, "run", fake_run)
+    # seat's own tool calls (the box check at start, seat.have_box) start by
+    # Popen in seat._run, which the fake above never sees: route them to it,
+    # so the rig answers the path and counts it, not the suite's fake `message`.
+    monkeypatch.setattr(seat, "_run", lambda argv, env, timeout: fake_run(argv))
 
     def run(*passes, between=lambda i: None):
         stop = threading.Event()

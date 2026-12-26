@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""dc-xdc-find CHAT_ID REF - the msg id of a saved webxdc, by its sha256.
+
+The bot saves a webxdc it receives as <save_dir>/chat-<CHAT_ID>/<msg id>-<name>.xdc.
+dc-xdc-update needs that msg id; this finds it. Use the two together.
+
+  CHAT_ID  a positive integer
+  REF      a path to an existing file (its sha256 is computed), else a
+           64-hex-digit sha256 (either case)
+
+Prints the msg id (digits, one line) of the HIGHEST msg id in that chat's
+folder whose bytes hash to REF. Only <save_dir>/chat-<CHAT_ID>/ is read:
+never untrusted/, never another chat. save_dir is the bot's (DC_ROOT and
+DC_AGENT steer it).
+
+Exit 0 found; 1 usage; 3 none matches (or no folder), said on stderr.
+"""
+import hashlib
+import os
+import re
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent   # bin/ in a checkout; sessionphone/dcbin/ when installed
+SRC = HERE.parent / "src"
+_MOVED = "_DC_PY_PID"
+NAME = re.compile(r"^(\d+)-.*\.xdc$")
+HEX = re.compile(r"^[0-9a-fA-F]{64}$")
+USAGE = "usage: dc-xdc-find CHAT_ID REF   (REF: a file, or a 64-hex-digit sha256)"
+
+
+def _python():
+    """The Python that holds the package, in dc-log's order: the checkout's .venv,
+    else DC_PYTHON, else the python beside this tool, else None (stay on this one)."""
+    hint = os.environ.get("DC_PYTHON")
+    for py in (HERE.parent / ".venv" / "bin" / "python", Path(hint) if hint else None,
+               HERE / "python"):
+        if py is not None and os.access(py, os.X_OK):
+            return py
+    return None
+
+
+def _package():
+    py = _python()
+    if py and os.path.abspath(sys.executable) != str(py) \
+            and os.environ.get(_MOVED) != str(os.getpid()):
+        os.environ[_MOVED] = str(os.getpid())
+        os.execv(py, [str(py), sys.argv[0], *sys.argv[1:]])
+    if str(SRC) not in sys.path:
+        sys.path.insert(0, str(SRC))
+
+
+def _sha(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def parse_ref(ref):
+    """The lower-case hex sha256 of REF: a file's hash, else REF as 64 hex digits."""
+    if os.path.isfile(ref):
+        return _sha(ref)
+    if HEX.match(ref):
+        return ref.lower()
+    raise ValueError(f"not a file or a 64-hex-digit sha256: {ref!r}")
+
+
+def candidates(folder):
+    """(msg id, path) of each file in FOLDER named <digits>-*.xdc, highest id first."""
+    out = []
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return out
+    for n in names:
+        m = NAME.match(n)
+        p = Path(folder) / n
+        if m and p.is_file():
+            out.append((int(m.group(1)), p))
+    return sorted(out, key=lambda t: (t[0], t[1].name), reverse=True)
+
+
+def find(folder, sha):
+    """The highest msg id in FOLDER whose file hashes to SHA, or None."""
+    for mid, p in candidates(folder):
+        try:
+            if _sha(p) == sha:
+                return mid
+        except OSError:
+            continue
+    return None
+
+
+def main():
+    args = sys.argv[1:]
+    if any(a in ("-h", "--help") for a in args):
+        print(__doc__)
+        return 0
+    if len(args) != 2 or not re.fullmatch(r"[0-9]+", args[0]) or int(args[0]) < 1:
+        print(USAGE, file=sys.stderr)
+        return 1
+    chat = int(args[0])
+    try:
+        sha = parse_ref(args[1])
+    except ValueError as e:
+        print(f"dc-xdc-find: {e}\n{USAGE}", file=sys.stderr)
+        return 1
+    _package()
+    from sessionphone import settings
+    from sessionphone.bridge import dc_env
+    save_dir = settings.policy(dc_env.AGENT, dc_env.home_dir()).save_dir
+    folder = Path(save_dir) / f"chat-{chat}"
+    mid = find(folder, sha)
+    if mid is None:
+        print(f"dc-xdc-find: no match in {folder} ({len(candidates(folder))} .xdc files looked at)",
+              file=sys.stderr)
+        return 3
+    print(mid)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

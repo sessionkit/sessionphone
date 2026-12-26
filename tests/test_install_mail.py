@@ -23,7 +23,7 @@ from sessionphone.bridge import dc_env, seatmail
 from sessionphone.cli import main as cli
 
 OWNER = "bea@phone.example.org"
-BASE = {"PATH", "SESSIONPHONE_ROOT", "DC_AGENT", "PYTHONUNBUFFERED"}
+BASE = {"PATH", "SESSIONPHONE_ROOT", "DC_AGENT", "PYTHONUNBUFFERED", "SESSIONPHONE_JOB"}
 
 
 @pytest.fixture
@@ -37,7 +37,7 @@ def clean(monkeypatch, tmp_path):
 
 
 def _env():
-    return service.job("dave", python="/p")["EnvironmentVariables"]
+    return service.job("dave", entry="/p")["EnvironmentVariables"]
 
 
 # ---- job(): what the launchd job carries -------------------------------------
@@ -87,7 +87,7 @@ def test_the_origin_is_never_carried(clean):
     clean.setenv("SESSIONMAIL_SENDMAIL", "drop")
     env = _env()
     assert "SESSIONMAIL_ORIGIN" not in env and env["SESSIONMAIL_SENDMAIL"] == "drop"
-    back = plistlib.loads(plistlib.dumps(service.job("dave", python="/p")))
+    back = plistlib.loads(plistlib.dumps(service.job("dave", entry="/p")))
     assert "SESSIONMAIL_ORIGIN" not in back["EnvironmentVariables"]
 
 
@@ -117,7 +117,7 @@ def test_legacy_spelling_is_not_carried(clean):
 
 def test_nothing_but_dc_and_sessionmail_is_newly_carried(clean):
     """No secret, no seat identity, no other spelling rides in on this rule:
-    the job's keys are the base four, DC_* and SESSIONMAIL_*, nothing else."""
+    the job's keys are the base five, DC_* and SESSIONMAIL_*, nothing else."""
     for k, v in {"SECRET_TOKEN": "s3cret", "EMAIL": "someone@example.org",
                  "TM_AGENT_ADDRESS": "seat", "CLAUDE_SESSION_PUB": "/k.pub",
                  "SESSION_MAIL_SENDMAIL": "drop", "XSESSIONMAIL_SENDMAIL": "drop",
@@ -138,7 +138,7 @@ def test_carried_mail_reads_the_mapping_it_is_given():
 def test_the_rendered_plist_shows_the_key(clean):
     """Effect, not attempt: the plist launchd reads carries it."""
     clean.setenv("SESSIONMAIL_SENDMAIL", "drop")
-    back = plistlib.loads(plistlib.dumps(service.job("dave", python="/p")))
+    back = plistlib.loads(plistlib.dumps(service.job("dave", entry="/p")))
     assert back["EnvironmentVariables"]["SESSIONMAIL_SENDMAIL"] == "drop"
 
 
@@ -201,7 +201,6 @@ def rig(clean, tmp_path, launchd, given_seat):
     (tmp_path / "root").mkdir(mode=0o700)
     clean.setattr(service.paths, "ensure_private", lambda *a, **k: None)
     clean.setattr(service, "plist_path", lambda name=None: tmp_path / "job.plist")
-    clean.setattr(service, "named_python", lambda: "/venv/libexec/session-phone")
     clean.setattr(dc_env.socket, "getfqdn", lambda: "mac.example.net")
     return tmp_path / "job.plist"
 

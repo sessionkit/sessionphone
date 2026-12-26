@@ -45,7 +45,6 @@ def rig(monkeypatch, tmp_path, launchd, given_seat):
     monkeypatch.setenv("SESSIONPHONE_ROOT", str(tmp_path / "root"))
     monkeypatch.setattr(service.paths, "ensure_private", lambda *a, **k: None)
     monkeypatch.setattr(service, "plist_path", lambda name=None: tmp_path / "job.plist")
-    monkeypatch.setattr(service, "named_python", lambda: "/venv/libexec/session-phone")
     monkeypatch.setattr(dc_env.socket, "getfqdn", lambda: "mac.example.net")
     callers = tmp_path / "callers.txt"
     callers.write_text("owner@phone.example.org\n")
@@ -117,6 +116,7 @@ def test_no_call_install_boots_out_and_reinstalls_as_before(rig):
     assert "bootout" in rig.verbs() and rig.loaded
 
 
+@pytest.mark.needs_host  # the process table: the fence runs no ps
 def test_install_during_a_live_call_refuses_and_restarts_nothing(rig, bot):
     call_up(rig.live)
     r = CliRunner().invoke(cli, ["bot", "install"])
@@ -127,6 +127,7 @@ def test_install_during_a_live_call_refuses_and_restarts_nothing(rig, bot):
     assert not (rig.root.parent / "job.plist").exists(), "a refused install wrote the plist"
 
 
+@pytest.mark.needs_host  # the process table: the fence runs no ps
 def test_uninstall_during_a_live_call_refuses_and_stops_nothing(rig, bot):
     call_up(rig.live)
     r = CliRunner().invoke(cli, ["bot", "uninstall"])
@@ -137,6 +138,7 @@ def test_uninstall_during_a_live_call_refuses_and_stops_nothing(rig, bot):
 
 # ---- --force: the person asked for the drop -----------------------------------
 
+@pytest.mark.needs_host  # the process table: the fence runs no ps
 def test_install_force_restarts_during_a_live_call(rig, bot):
     call_up(rig.live)
     r = CliRunner().invoke(cli, ["bot", "install", "--force"])
@@ -145,6 +147,7 @@ def test_install_force_restarts_during_a_live_call(rig, bot):
     assert REFUSAL not in r.output
 
 
+@pytest.mark.needs_host  # the process table: the fence runs no ps
 def test_uninstall_force_stops_during_a_live_call(rig, bot):
     call_up(rig.live)
     r = CliRunner().invoke(cli, ["bot", "uninstall", "--force"])
@@ -152,6 +155,7 @@ def test_uninstall_force_stops_during_a_live_call(rig, bot):
     assert rig.verbs() == ["bootout", "bootout"]
 
 
+@pytest.mark.needs_host  # the process table: the fence runs no ps
 def test_uninstall_with_no_call_stops_as_before(rig, bot):
     r = CliRunner().invoke(cli, ["bot", "uninstall"])
     assert r.exit_code == 0, r.output
@@ -168,6 +172,7 @@ def test_a_live_file_with_no_bot_pid_is_stale(rig):
     assert "bootout" in rig.verbs()
 
 
+@pytest.mark.needs_host  # the process table: the fence runs no ps
 def test_a_live_file_whose_bot_is_dead_is_stale(rig):
     with stand_in() as p:
         assert pidfile.write(rig.pid_file, rig.root, log=print, pid=p.pid)
@@ -177,6 +182,7 @@ def test_a_live_file_whose_bot_is_dead_is_stale(rig):
     assert "bootout" in rig.verbs()
 
 
+@pytest.mark.needs_host  # the process table: the fence runs no ps
 def test_a_live_file_older_than_the_running_bot_is_stale(rig, bot):
     """A bot stopped mid-call leaves the file; the next bot runs beside it and
     never removes it. The call is older than the bot, so it is not this bot's."""
@@ -188,6 +194,7 @@ def test_a_live_file_older_than_the_running_bot_is_stale(rig, bot):
     assert "bootout" in rig.verbs()
 
 
+@pytest.mark.needs_host  # the process table: the fence runs no ps
 def test_another_roots_bot_is_no_bot_here(rig, tmp_path):
     with stand_in() as p:
         other = tmp_path / "other-root"
@@ -199,6 +206,7 @@ def test_another_roots_bot_is_no_bot_here(rig, tmp_path):
     assert "bootout" in rig.verbs()
 
 
+@pytest.mark.needs_host  # the process table: the fence runs no ps
 def test_an_unreadable_file_beside_a_running_bot_refuses(rig, bot):
     """A call may be connecting (the bot writes the file in place): the doubt refuses."""
     rig.live.write_text('{"call_id": 7, "chat')
@@ -215,6 +223,7 @@ def _plist_with(path: pathlib.Path, env: dict) -> None:
         plistlib.dump({"Label": "x", "EnvironmentVariables": env}, fh)
 
 
+@pytest.mark.needs_host  # the process table: the fence runs no ps
 def test_the_installed_jobs_plist_names_the_files(rig, tmp_path, monkeypatch):
     """The bot runs with its plist's environment, not this shell's: a reinstall
     that moves the root must still see the call on the old root."""
@@ -230,6 +239,7 @@ def test_the_installed_jobs_plist_names_the_files(rig, tmp_path, monkeypatch):
     assert "bootout" not in rig.verbs()
 
 
+@pytest.mark.needs_host  # the process table: the fence runs no ps
 def test_check_judges_every_job_it_would_boot_out(rig, tmp_path):
     """--replace rivals and the legacy job are booted out too: a call on any
     of them refuses, each judged on its own plist."""
@@ -250,6 +260,7 @@ def test_check_judges_every_job_it_would_boot_out(rig, tmp_path):
 
 # ---- pidfile.started: dc-live's rule, in Python --------------------------------
 
+@pytest.mark.needs_host  # the process table: the fence runs no ps
 def test_started_gives_a_running_bots_start_time(tmp_path):
     with stand_in() as p:
         f = tmp_path / "bot.pid"
@@ -259,6 +270,7 @@ def test_started_gives_a_running_bots_start_time(tmp_path):
         assert abs(start - time.time()) < 120
 
 
+@pytest.mark.needs_host  # the process table: the fence runs no ps
 def test_started_refuses_what_dc_live_refuses(tmp_path):
     f = tmp_path / "bot.pid"
     assert pidfile.started(f, tmp_path) == (None, f"no {f}: no bot has started on this root")

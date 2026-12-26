@@ -40,8 +40,8 @@
 # every agent.
 # Exit: 0 sent, the bot's ack says so (--call: 4 also when the bot gives no
 # yes or no in 8 s); 3 refused or no bot took it, nothing sent; 4 NOT
-# CONFIRMED - the bot took it and wrote no ack, so it may not have gone (its
-# log: DC_LOG). 1 usage, 2 could not run.
+# CONFIRMED - the bot took it and wrote no ack, or is still at work on it, so
+# it may or may not have gone (its log: DC_LOG). 1 usage, 2 could not run.
 set -euo pipefail
 # shellcheck source=dc-env
 . "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/dc-env"
@@ -126,7 +126,7 @@ os.replace(p+".part",p)
 print(p)' "$OUT" "$JSON")
 
 if [ -z "$CALL" ]; then
-  dc_taken "$JOB" || exit 3
+  dc_taken "$JOB" || exit $?
   dc_ack "$ACK" || exit $?      # 3 refused, 4 NOT CONFIRMED (gated, no ack)
   echo "dc-say: $DC_DONE${HTML:+ +html}${QUOTE:+ quoting msg $QUOTE}${VOICE:+ as $VOICE}${WHO:+ who=$WHO}${PROFILE:+ on profile $PROFILE}"
   exit 0

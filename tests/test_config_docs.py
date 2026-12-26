@@ -119,13 +119,14 @@ def test_bot_install_carries_only_what_the_docs_say(monkeypatch, tmp_path):
     monkeypatch.setenv("SESSIONMAIL_FROM_NAME", "the installing seat")
     monkeypatch.setenv("SESSION_MAIL_HOST", "old.example")
     monkeypatch.setattr(service, "ears_src", lambda: None)
-    env = service.job("tester", python="/bin/true")["EnvironmentVariables"]
+    env = service.job("tester", entry="/bin/true")["EnvironmentVariables"]
     assert env["DC_VOICE"] == "af_test"
     assert env["SESSIONMAIL_HOST"] == "mail.example" and env["SESSIONMAIL_SENDMAIL"] == "drop"
     for k in ("EARS_RECORD", "SESSIONMAIL_FROM_NAME", "SESSION_MAIL_HOST"):
         assert k not in env
     assert set(env) - {k for k in env if k.startswith("DC_")} == {
-        "PATH", "SESSIONPHONE_ROOT", "PYTHONUNBUFFERED", "SESSIONMAIL_HOST", "SESSIONMAIL_SENDMAIL"}
+        "PATH", "SESSIONPHONE_ROOT", "PYTHONUNBUFFERED", "SESSIONPHONE_JOB", "SESSIONMAIL_HOST",
+        "SESSIONMAIL_SENDMAIL"}
     conf = " ".join(_read("configuration.md").split())
     assert "Nothing else in your shell reaches the bot." in conf
     assert "`EARS_*` is not carried" in conf
@@ -166,12 +167,12 @@ def test_readme_logs_name_the_files_the_code_writes(monkeypatch, tmp_path, home_
     monkeypatch.setattr(service, "ears_src", lambda: None)
     # a root that is not the default keeps both logs in it (PHONE-305), as the README says
     monkeypatch.setenv("SESSIONPHONE_ROOT", str(tmp_path))
-    j = service.job("tester", python="/bin/true")
+    j = service.job("tester", entry="/bin/true")
     assert Path(j["StandardOutPath"]) == tmp_path / "log" / "tester" / "bot.launchd.log"
     assert "`<root>/log/<agent>/`" in sec and "`<root>/log/<agent>/<profile>/`" in sec
     # the default root: the kit's folder
     monkeypatch.setenv("SESSIONPHONE_ROOT", str(home_is_tmp / ".sessionkit" / "phone" / "state"))
-    j = service.job("tester", python="/bin/true")
+    j = service.job("tester", entry="/bin/true")
     assert Path(j["StandardOutPath"]).name in sec          # bot.launchd.log
     assert Path(j["StandardErrorPath"]) == Path(j["StandardOutPath"])
     assert "bot.log" in sec and "transcript.md" in sec

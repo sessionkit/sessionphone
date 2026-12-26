@@ -1107,3 +1107,92 @@ def test_a_long_final_is_cut_for_display_only():
     assert kind == "final" and len(payload["final"]) == xdc_feed.MAX_TEXT
     assert 0 < len(shown) < len(LONG_WORDS) and shown == LONG_WORDS[:len(shown)]
     assert rec["text"] == LONG
+
+
+# --- this bot's own live call ---------------------------------------------------
+
+def call_row(kind, text, device="call:1145", **kw):
+    return {"kind": kind, "source": "call", "device": device, "text": text, **kw}
+
+
+def test_own_call_rows_are_fed_as_mic_rows():
+    live = frozenset({"call:1145"})
+    assert xdc_feed.payload_for(call_row("partial", "can do"), "probe", "Probe", live) == ("partial", "can do")
+    assert xdc_feed.payload_for(call_row("turn", "Okay, I did it.", final=True), "probe", "Probe", live) == \
+        ("final", {"final": "Okay, I did it."})
+
+
+def test_call_rows_without_the_device_in_calls_are_not_fed():
+    rows = [call_row("partial", "can do"), call_row("turn", "Okay.")]
+    for r in rows:
+        assert xdc_feed.payload_for(r, "probe", "Probe") is None
+        assert xdc_feed.payload_for(r, "probe", "Probe", frozenset()) is None
+        assert xdc_feed.payload_for({**r, "device": "call:459599"}, "probe", "Probe",
+                                    frozenset({"call:1145"})) is None
+        assert xdc_feed.payload_for({k: v for k, v in r.items() if k != "device"}, "probe", "Probe",
+                                    frozenset({"call:1145"})) is None
+
+
+def test_own_call_noise_and_unfinished_turns_are_not_fed():
+    live = frozenset({"call:1145"})
+    assert xdc_feed.payload_for(call_row("turn", "."), "probe", "Probe", live) is None
+    assert xdc_feed.payload_for(call_row("turn", "half", final=False), "probe", "Probe", live) is None
+
+
+def test_mic_rows_are_the_same_whatever_calls_is():
+    for calls in (frozenset(), frozenset({"call:1145"})):
+        assert xdc_feed.payload_for(partial("hi"), "probe", "Probe", calls) == ("partial", "hi")
+        assert xdc_feed.payload_for(turn("hi there"), "probe", "Probe", calls) == ("final", {"final": "hi there"})
+
+
+def test_the_feed_sends_own_call_partials_only(tmp_path):
+    feed, m = make(tmp_path, calls=lambda: ("call:7",)), Msg()
+    feed.bind(844, 42, m)
+    heard(tmp_path / "heard", call_row("partial", "mine", device="call:7"),
+          call_row("partial", "theirs", device="call:8"))
+    pump(feed)
+    assert m.calls == ["advertise", {"partial": "mine"}]
+
+
+def test_a_calls_that_raises_still_feeds_the_mic(tmp_path):
+    def boom():
+        raise RuntimeError("no file")
+    feed, m = make(tmp_path, calls=boom), Msg()
+    feed.bind(844, 42, m)
+    heard(tmp_path / "heard", partial("mic"), call_row("partial", "call", device="call:7"))
+    pump(feed)
+    assert m.calls == ["advertise", {"partial": "mic"}]
+
+
+def test_calls_is_asked_once_per_poll(tmp_path):
+    n = []
+    feed, m = make(tmp_path, calls=lambda: n.append(1) or ("call:7",)), Msg()
+    feed.bind(844, 42, m)
+    heard(tmp_path / "heard", *[call_row("partial", f"w{i}", device="call:7") for i in range(5)])
+    feed.poll_once()
+    assert len(n) == 1
+
+
+def test_live_call_devices_reads_the_file_the_bot_writes(tmp_path):
+    f = tmp_path / "call-live.json"
+    f.write_text(json.dumps({"call_id": 1145, "chat_id": 9, "dir": "x", "since": 1.0, "caller": "a"}))
+    assert xdc_feed.live_call_devices(f) == ("call:1145",)
+    f.write_text(json.dumps({"call_id": " 1145 "}))             # an id with spaces is its digits
+    assert xdc_feed.live_call_devices(f) == ("call:1145",)
+
+
+@pytest.mark.parametrize("body", [None, "", "{bad", "{}", '{"call_id": null}', "[1]", '{"call_id": ""}',
+                                  '{"call_id": true}', '{"call_id": "   "}'])
+def test_live_call_devices_is_empty_without_a_usable_id(tmp_path, body):
+    f = tmp_path / "call-live.json"
+    if body is not None:
+        f.write_text(body)
+    assert xdc_feed.live_call_devices(f) == ()
+
+
+def test_the_bots_live_call_devices_reads_its_live_file(tmp_path, monkeypatch):
+    f = tmp_path / "call-live.json"
+    monkeypatch.setattr(bot, "LIVE_FILE", f)
+    assert bot.live_call_devices() == ()
+    f.write_text(json.dumps({"call_id": 77}))
+    assert bot.live_call_devices() == ("call:77",)

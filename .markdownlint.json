@@ -1,4 +1,6 @@
 {
   "MD024": { "siblings_only": true },
-  "_MD024": "CHANGELOG.md is Keep a Changelog: every version carries its own Added/Fixed headings. siblings_only flags a repeat only under the same parent heading. Merged over the global ~/.config/markdownlint/config by markdownlint-cli."
+  "_MD024": "CHANGELOG.md is Keep a Changelog: every version carries its own Added/Fixed headings. siblings_only flags a repeat only under the same parent heading. Merged over the global ~/.config/markdownlint/config by markdownlint-cli.",
+  "MD041": false,
+  "_MD041": "A changelog.d fragment starts at ### (changelog.d/README.md): the release moves it under a version in CHANGELOG.md, so a top-level heading or an inline disable comment would travel with it. markdownlint-cli reads only this root config, so the rule cannot be set for one folder."
 }

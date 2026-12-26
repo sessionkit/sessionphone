@@ -31,6 +31,7 @@ name a host in it only for a box on another host.
 """
 import os
 import pathlib
+import re
 import shlex
 import socket
 import sys
@@ -70,6 +71,49 @@ def _get(e, name):
     if e.get(f"{ALIAS}{name}"):
         return _alias(name, e[f"{ALIAS}{name}"])
     return None
+
+
+# VoiceMode's own default clone model, copied from VoiceMode's
+# voice_mode/config.py (CLONE_MODEL), and the file VoiceMode keeps its settings in.
+VOICEMODE_CLONE_MODEL = "mlx-community/Qwen3-TTS-12Hz-1.7B-Base-4bit"
+VOICEMODE_ENV = pathlib.Path.home() / ".voicemode" / "voicemode.env"
+
+
+def env_file_value(path, name) -> str | None:
+    """The value NAME is given in the shell style env file PATH, or None. A
+    line is NAME=value, with or without `export `; a comment line is skipped;
+    one pair of quotes round the value is taken off; in an unquoted value a
+    space and # start a comment. The last assignment wins. An empty value, and
+    a file that is missing or can't be read, give None."""
+    try:
+        text = pathlib.Path(path).read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return None
+    assignment = re.compile(rf"\s*(?:export\s+)?{re.escape(name)}=(.*)")
+    found = None
+    for line in text.splitlines():
+        m = assignment.fullmatch(line)      # a comment line never matches: it starts with #
+        if not m:
+            continue
+        raw = m.group(1)
+        quoted = re.fullmatch(r"""\s*(["'])(.*?)\1(?:\s+#.*)?\s*""", raw)
+        if quoted:
+            found = quoted.group(2)
+        else:
+            found = re.split(r"\s#", raw, maxsplit=1)[0].strip()
+    return found or None
+
+
+def clone_model(environ=None, env_file=None) -> str:
+    """The model that speaks a clone voice, so that one machine loads one:
+    DC_TTS_MODEL (or its deprecated alias), else VOICEMODE_IMPRESSIONS_MODEL
+    from ENVIRON, else from ENV_FILE (VOICEMODE_ENV), else VoiceMode's default."""
+    e = os.environ if environ is None else environ
+    return (_get(e, "TTS_MODEL")
+            or e.get("VOICEMODE_IMPRESSIONS_MODEL")
+            or env_file_value(VOICEMODE_ENV if env_file is None else env_file,
+                              "VOICEMODE_IMPRESSIONS_MODEL")
+            or VOICEMODE_CLONE_MODEL)
 
 
 def agent_from(environ=None):
@@ -753,6 +797,9 @@ STUN_RTO = float(env("STUN_RTO") or "2.0")
 # by default, which means no feed can bind. List only your own 1:1 chat.
 XDC_FEED_CHATS = env("XDC_FEED_CHATS") or ""
 XDC_FEEDS_MAX = max(0, int(number("XDC_FEEDS_MAX", 2)))     # feeds at once
+# A feed a Session View bound ends once that view has been gone this many
+# seconds (viewlock.py). One bound by hand never does.
+XDC_FEED_VIEW_GONE_S = max(0.0, number("XDC_FEED_VIEW_GONE_S", 120.0))
 
 
 def path(name, *rel):
@@ -785,6 +832,9 @@ NAME = (env("NAME") or "").strip()
 # still downloading, a call hears a line saying so, then the music file, if
 # there is one, until the call can hear. on/off, default on; off is no wait.
 FIRST_CALL_WAIT = (env("FIRST_CALL_WAIT") or "on").strip().lower() != "off"
+# A call to an agent that isn't running (bridge/nobody.py): it hears so and is
+# ended. on/off, default on; off answers every call as if an agent were there.
+NOBODY_LINE = (env("NOBODY_LINE") or "on").strip().lower() != "off"
 # Any audio file ffmpeg reads. Missing or unreadable: the line alone.
 WAIT_MUSIC = path("WAIT_MUSIC", "wait-music.opus")
 
@@ -820,7 +870,8 @@ if __name__ == "__main__":
     for k in ("AGENT", "AGENT_FROM", "AGENT_NAME", "HOST", "ADDR", "MAILTO", "ROOT", "PROFILE",
               "VOICE", "GREETING",
               "ANSWER", "RING_WAIT", "NO_REPLY_S", "FLOOR_GAP", "FLOOR_CAP", "GREETING_VOICEMAIL", "STT_URL", "STUN_RTO",
-              "XDC_FEED_CHATS", "XDC_FEEDS_MAX", "FIRST_CALL_WAIT", "WAIT_MUSIC", "NAME"):
+              "XDC_FEED_CHATS", "XDC_FEEDS_MAX", "XDC_FEED_VIEW_GONE_S", "FIRST_CALL_WAIT", "WAIT_MUSIC",
+              "NOBODY_LINE", "NAME"):
         print(f"{k:12} {globals()[k]}")
     print(f"{'HOME':12} {home_dir()}")
     if HOST_PROBLEM:

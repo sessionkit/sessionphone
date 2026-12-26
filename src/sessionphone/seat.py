@@ -46,7 +46,9 @@ from __future__ import annotations
 import os
 import shlex
 import shutil
+import signal
 import subprocess
+import time
 from collections.abc import Mapping, MutableMapping
 from dataclasses import dataclass
 
@@ -68,6 +70,17 @@ SEAT_KEYS = ("SEAT_LABEL", "SEAT_PLIST", "SEAT_SOCKET", "SEAT_PUB", "SEAT_LOG")
 NOT_MINTED = "mint the seat first"
 SIGNER = ("SIGNER_SOCK", "SIGNER_PUB")      # the job's DC_SIGNER_*
 SIGNER_VARS = tuple(f"DC_{k}" for k in SIGNER)
+# How long to wait for a killed tool's exit. It is there at once, unless the
+# kill was refused and the tool lives.
+GROUP_END_S = 2
+# What a tool's group gets to tidy in after a Ctrl-C, before it is killed:
+# what subprocess.run gave the tool.
+INTERRUPT_S = 0.25
+# The lifeline's watcher. It reads its stdin to the end, which comes when the
+# caller's end of the pipe closes, then kills the group it is given. A `cat`
+# that fails kills nothing. By its full path: the caller's PATH may lack /bin,
+# and a watcher with no `cat` watches nothing.
+WATCHER = ("/bin/sh", "-c", '/bin/cat >/dev/null && kill -KILL -"$1"', "sh")
 PAGE_TIMEOUT_S = 15       # a --help page, --version, `message path`, --list-agents
 TOOL_TIMEOUT_S = 120      # seat agent --install, setup --box
 HEAR = "To hear Delta messages, start Claude with: session start {agent}"
@@ -185,11 +198,113 @@ class Box:
         return f"Delta text goes to {self.mailto}, box {self.path}"
 
 
+def _end_group(p: subprocess.Popen) -> None:
+    """Kill the tool's whole process group and take the tool's exit. Never
+    raises. A tool already waited for is left alone: its pid, which is its
+    group's id, may be another process's by now. The tool's pipes are closed
+    unread: a child in a session of its own lives on and may hold them."""
+    if p.returncode is None:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    try:
+        p.wait(timeout=GROUP_END_S)
+    except (subprocess.TimeoutExpired, OSError):
+        pass
+    for pipe in (p.stdout, p.stderr):
+        if pipe is None:        # a stream that was given no pipe
+            continue
+        try:
+            pipe.close()
+        except OSError:
+            pass
+
+
+def _pass_interrupt(p: subprocess.Popen) -> None:
+    """Pass a Ctrl-C on to the tool's group, which is not the terminal's and
+    never saw it, and give it INTERRUPT_S to tidy in. The tool is not waited
+    for here: once waited for, its group could not be ended. A refused signal
+    is passed over, with no wait."""
+    if p.returncode is not None:
+        return
+    try:
+        os.killpg(p.pid, signal.SIGINT)
+    except (ProcessLookupError, PermissionError):
+        return
+    time.sleep(INTERRUPT_S)
+
+
+def _lifeline(p: subprocess.Popen) -> tuple[subprocess.Popen, int] | None:
+    """Tie the tool's group to this process's life. The tool is out of this
+    process's group, so the signal that ends this process (a closing
+    terminal's SIGHUP, launchd's kill of a job's group) does not reach it. A
+    watcher in a session of its own holds the read end of a pipe and kills
+    the tool's group when the pipe closes: when this process dies, however it
+    dies. -> the watcher and the pipe's write end, for _let_go; None when no
+    pipe could be made or no watcher started, and the tool then runs without
+    one."""
+    try:
+        r, w = os.pipe()
+    except OSError:
+        return None
+    try:
+        watcher = subprocess.Popen([*WATCHER, str(p.pid)], stdin=r, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        os.close(w)
+        return None
+    finally:
+        os.close(r)
+    return watcher, w
+
+
+def _let_go(line: tuple[subprocess.Popen, int] | None) -> None:
+    """End the watcher, then close the pipe, in that order: a call that is
+    over kills nothing. Never raises."""
+    if line is None:
+        return
+    watcher, w = line
+    try:
+        os.killpg(watcher.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    try:
+        watcher.wait(timeout=GROUP_END_S)
+    except (subprocess.TimeoutExpired, OSError):
+        pass
+    try:
+        os.close(w)
+    except OSError:
+        pass
+
+
 def _run(argv: list[str], env: Mapping[str, str], timeout: float) -> subprocess.CompletedProcess:
     """Run a sessionmail tool, no tty: a setup step that wants sudo only runs
-    at a tty, so here it is left for the operator, never prompted for."""
-    return subprocess.run(argv, env=dict(env), stdin=subprocess.DEVNULL, capture_output=True,
-                          text=True, timeout=timeout, check=False)
+    at a tty, so here it is left for the operator, never prompted for.
+    The tool runs in a session of its own, so it is one group to end: on a
+    timeout, or when the call is left any other way, the whole group is
+    killed, the tool's children with it. A Ctrl-C is passed on to the group
+    first, which has INTERRUPT_S to tidy in before the kill. And when this
+    process dies with the call open, a lifeline ends the group."""
+    p = subprocess.Popen(argv, env=dict(env), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, text=True, start_new_session=True)
+    line = None
+    try:
+        line = _lifeline(p)
+        out, err = p.communicate(timeout=timeout)
+    except KeyboardInterrupt:
+        try:
+            _pass_interrupt(p)
+        finally:
+            _end_group(p)
+        raise
+    except BaseException:
+        _end_group(p)
+        raise
+    finally:
+        _let_go(line)
+    return subprocess.CompletedProcess(argv, p.returncode, out, err)
 
 
 def _said(r: subprocess.CompletedProcess) -> str:
@@ -448,6 +563,22 @@ def _box_path(exe: str, name: str, tenv: Mapping[str, str]) -> str | None:
         return None
     path = (found.stdout or "").strip().splitlines()
     return path[0].strip() if found.returncode == 0 and path else None
+
+
+def has_box(env: Mapping[str, str], shell: Mapping[str, str], name: str,
+            timeout: float = PAGE_TIMEOUT_S) -> bool:
+    """Is there a box NAME on this host? `message path NAME`; False only when
+    it ran and exited 2 (sessionmail's "no box"). True on any other exit, with
+    no `message`, and when it could not be run or timed out: a box is never
+    called missing on a guess. Reads only."""
+    exe = seatmail.resolve_message(env)
+    if exe is None:
+        return True
+    try:
+        r = _run([exe, "path", name], tool_env(shell, exe), timeout)
+    except (OSError, subprocess.SubprocessError):
+        return True
+    return r.returncode != 2
 
 
 BOT_AGAIN = "`sessionphone bot install` again"

@@ -163,14 +163,14 @@ def test_settings_resolved_root_and_place_follow_the_rule(home):
 
 
 def test_service_job_renders_the_rule_into_the_plist(home):
-    j = service.job("ada", python="/p", given={})
+    j = service.job("ada", entry="/p", given={})
     assert j["EnvironmentVariables"]["SESSIONPHONE_ROOT"] == str(home / NEW)
     assert j["WorkingDirectory"] == str(home / NEW)
     make(home / OLD)
-    j = service.job("ada", python="/p", given={})
+    j = service.job("ada", entry="/p", given={})
     assert j["EnvironmentVariables"]["SESSIONPHONE_ROOT"] == str(home / OLD)
     assert j["WorkingDirectory"] == str(home / OLD)
-    j = service.job("ada", python="/p", given={"SESSIONPHONE_ROOT": str(home / "x")})
+    j = service.job("ada", entry="/p", given={"SESSIONPHONE_ROOT": str(home / "x")})
     assert j["WorkingDirectory"] == str(home / "x")
 
 

@@ -24,11 +24,11 @@ def run(tool, root, *args, wait="1"):
     return subprocess.run([str(BIN / tool), *args], env=env, capture_output=True, text=True, timeout=30, check=False)
 
 
-def test_no_bot_is_refused_loudly_and_the_job_is_kept(tmp_path):
+def test_no_bot_is_refused_loudly_and_the_job_is_withdrawn(tmp_path):
     r = run("dc-say", tmp_path, "13", "hello")
     assert r.returncode == 3
     assert "NOT TAKEN" in r.stderr and "queued" not in r.stdout
-    assert len(list((tmp_path / "outbox").glob("*.json"))) == 1
+    assert not list((tmp_path / "outbox").glob("*.json"))
 
 
 def test_a_bot_that_takes_the_job_is_reported_as_taken(tmp_path):

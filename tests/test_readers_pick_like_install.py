@@ -23,7 +23,7 @@ import pytest
 from click.testing import CliRunner
 from test_hear_measured import DURABLE, PLAIN, TASK, TASK_SEAT, TERMINAL_ERR
 
-from sessionphone import reach, settings
+from sessionphone import reach, service, settings
 from sessionphone.bridge import dc_env
 from sessionphone.cli import main as cli
 
@@ -237,17 +237,18 @@ def test_mailto_picks_as_install_does(monkeypatch, bound, tmp_path):
 
 @pytest.fixture
 def run_rig(monkeypatch, tmp_path, bound):
-    """`sessionphone bot run` with the bot's main() stubbed: -> what it saw."""
+    """`sessionphone bot run` with its exec of the bot stubbed (service.exec_bot):
+    -> what it saw: the DC_AGENT the exec'd bot inherits, the bot it was asked to
+    run, and the mail-to that bot binds from that environment (dc_env.mailto)."""
     monkeypatch.setenv("DC_AGENT", "placeholder")      # so the test's DC_AGENT is undone after
-    from sessionphone.bridge import bot  # its argv fill sees DC_AGENT set
     monkeypatch.delenv("DC_AGENT")
     monkeypatch.delenv("CLAUDE_CODE_AGENT", raising=False)
     for k in ("DC_ADDR", "DC_MAILTO"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setattr(settings, "FILE", str(tmp_path / "phone.json"))
     seen = {}
-    monkeypatch.setattr(bot, "main", lambda: seen.update(
-        env=os.environ.get("DC_AGENT"), agent=dc_env.AGENT, mailto=dc_env.MAILTO))
+    monkeypatch.setattr(service, "exec_bot", lambda name: seen.update(
+        env=os.environ.get("DC_AGENT"), agent=name, mailto=dc_env.mailto(dict(os.environ))))
 
     def run(**env):
         for k, v in env.items():

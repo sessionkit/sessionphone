@@ -3,7 +3,7 @@
 An incoming Delta call can sit in ICE `checking` for tens of seconds (PHONE-317:
 call 158170, 42 s, host/host, after 0.6 s of gathering). The suspected cause is
 not measured: the caller's check reaches a pair whose own check is still
-IN_PROGRESS, aioice 0.10.2 does not restart that check (ice.py check_incoming),
+IN_PROGRESS, aioice 0.15.1 does not restart that check (ice.py check_incoming),
 and the pair waits for a late retry of a STUN transaction that runs to 63.5 s.
 These lines measure it (PHONE-329, step (d)). When a call's checking ends,
 `bot.log` gets one summary line and one line per pair type:
@@ -18,8 +18,9 @@ any of the call's pairs (aioice's connect() unfreezing the first pairs).
 - `end=` how checking ended: `completed` or `failed` (aioice's own verdict),
   or `closed` (the connection was closed before either).
 - `rto=` aioice's STUN retry RTO as the bot set it (calls.py, DC_STUN_RTO):
-  a check is sent at 0, 1, 3, 7, 15, 31 and 63 RTOs and fails at 127 RTOs
-  (2 s: 0, 2, 6, 14, 30, 62, 126 s; fails at 254 s).
+  a check fails at 127 RTOs (2 s: at 254 s). It is sent every second till
+  then, and at once at a hit (ice_retry.py). In logs from before that
+  module it was sent at 0, 1, 3, 7, 15, 31 and 63 RTOs: 0, 2, 6, 14 s.
 - `pairs=` the pairs in aioice's check list.
 - `peer-checks=` how many of the caller's connectivity checks arrived.
 - `use-candidate=` when the caller's first USE-CANDIDATE arrived, on which
@@ -41,6 +42,8 @@ aioice's, each with the Connection as its first argument, keeping a little
 state per Connection in a WeakKeyDictionary:
 
     "%s Check %s %s -> %s"          check_state: (conn, pair, old, new), INFO
+    "%s Check %s %s -> removed"     check_complete: (conn, pair, state), INFO: a
+                                    path not tried yet when another has won
     "%s %s < %s %s"                 StunProtocol.datagram_received:
                                     (conn, protocol, addr, message), DEBUG
     "%s ICE completed" / "%s ICE failed"                              INFO
@@ -53,7 +56,7 @@ is counted only if its USERNAME is this connection's: both compare, neither
 is ever written. (aioice also checks the request's MESSAGE-INTEGRITY; this
 does not, so a forged request with the right USERNAME would be counted.)
 
-Read here only because pyproject pins aioice==0.10.2: the record texts, the
+Read here only because pyproject pins aioice==0.15.1: the record texts, the
 order check_incoming runs in after the inbound record, and the private
 `_check_list`, `ice_controlling`, `local_username`, `remote_username` and
 `_remote_candidates`. A pin bump must re-check them;
@@ -85,8 +88,9 @@ import aioice.stun
 
 LOGGER = "aioice.ice"
 
-# aioice 0.10.2's record texts (ice.py), matched exactly.
+# aioice 0.15.1's record texts (ice.py), matched exactly.
 CHECK_STATE = "%s Check %s %s -> %s"
+REMOVED = "%s Check %s %s -> removed"
 INBOUND = "%s %s < %s %s"
 COMPLETED = "%s ICE completed"
 FAILED = "%s ICE failed"
@@ -179,7 +183,7 @@ def _remote_type(conn, addr):
     """The TYPE of the remote candidate at addr, `prflx` if aioice has none yet
     (it will learn a peer-reflexive one from this very check)."""
     for c in list(conn._remote_candidates):
-        if (c.host, c.port) == tuple(addr):
+        if (c._network_host, c.port) == tuple(addr):   # its IP, where it named itself NAME.local
             return _type(c)
     return "prflx"
 
@@ -219,6 +223,8 @@ class ChecksWatch(logging.Filter):
             return
         if msg == CHECK_STATE and len(args) == 4:
             self._check_state(args[0], args[1], args[3], record.created)
+        elif msg == REMOVED and len(args) == 3:     # out of the list, so _end() can't find it there
+            self._check_state(args[0], args[1], args[2], record.created)
         elif msg == INBOUND and len(args) == 4:
             self._inbound(*args, t=record.created)
         elif msg in (COMPLETED, FAILED):
@@ -256,7 +262,7 @@ class ChecksWatch(logging.Filter):
             return                  # its lines are written: consent checks from here on
         if conn.remote_username is not None and message.attributes.get("USERNAME") != (
                 f"{conn.local_username}:{conn.remote_username}"):
-            return                  # aioice answers this with 400: not the caller's check
+            return                  # aioice answers this with 401: not the caller's check
         c.peer_checks += 1
         pair = _find_pair(conn, protocol, addr)
         if pair is None:

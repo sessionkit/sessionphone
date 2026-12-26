@@ -1,6 +1,6 @@
 [project]
 name = "sessionphone"
-version = "0.4.1"
+version = "0.5.0"
 description = "Ring your Claude Code session from your phone over Delta Chat"
 readme = "README.md"
 authors = [
@@ -33,8 +33,8 @@ Repository = "https://github.com/sessionkit/sessionphone"
 # wheels becomes 10.0 MB on an arm64 Mac). Install with `sessionphone[media]`.
 media = [
     # the WebRTC stack calls run on
-    "aiortc==1.15.0",
-    "aioice==0.10.2",
+    "aiortc==1.18.0",
+    "aioice==0.15.1",
     "av==17.1.0",
     "numpy>=2",
     # `sessionphone web`: one asyncio server for the page and its
@@ -84,11 +84,12 @@ dc-react = "sessionphone.dctools:main"
 dc-ring = "sessionphone.dctools:main"
 dc-say = "sessionphone.dctools:main"
 dc-send-file = "sessionphone.dctools:main"
+dc-xdc-find = "sessionphone.dctools:main"
 dc-xdc-realtime = "sessionphone.dctools:main"
 dc-xdc-update = "sessionphone.dctools:main"
 
 [build-system]
-requires = ["uv_build>=0.11.9,<0.12.0"]
+requires = ["uv_build>=0.11.9,<0.14.0"]
 build-backend = "uv_build"
 
 [dependency-groups]

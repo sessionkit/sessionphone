@@ -11,7 +11,7 @@ Most tests feed aioice's own record texts, carrying fake Connection, pair and
 candidate objects, to a ChecksWatch and assert the EXACT lines. The fakes'
 reprs carry addresses on purpose: a record's args are never formatted. One
 test connects two REAL aioice Connections over loopback, so the records read
-are proven against the pinned aioice 0.10.2, not against a fake of it.
+are proven against the pinned aioice 0.15.1, not against a fake of it.
 """
 import asyncio
 import logging
@@ -34,8 +34,8 @@ T0 = 1000.0
 
 
 class Cand:
-    def __init__(self, type_, host, port=PORT):
-        self.type, self.host, self.port = type_, host, port
+    def __init__(self, type_, host, port=PORT, name=None):
+        self.type, self.host, self._network_host, self.port = type_, name or host, host, port
         self.component, self.foundation = 1, f"{type_}{host}"
 
     def __repr__(self):
@@ -248,6 +248,16 @@ def test_a_use_candidate_on_a_pair_aioice_has_not_made_yet_says_new(watch, out):
     assert "use-candidate=1.0s:host/prflx:new:started@-:succeeded@- " in out[0], out
 
 
+def test_a_caller_who_gave_a_name_for_his_address_is_known_by_the_address(watch, out):
+    """`NAME.local`, as a browser says it: aioice keeps the name, and the IP it stands for beside it."""
+    h, a = Proto(Cand("host", LOCAL_IP)), Cand("host", REMOTE_IP, name="4f1c.local")
+    p = Pair(h, a)
+    conn = Conn([], [a])
+    feed(watch, state(conn, p, S.WAITING, 0.0), request(conn, h, (REMOTE_IP, PORT), 1.0, use=True),
+         rec(ice_checks.COMPLETED, conn, at=2.0))
+    assert "use-candidate=1.0s:host/host:new" in out[0], out
+
+
 def test_two_connections_are_kept_apart(watch, out):
     h, a = Proto(Cand("host", LOCAL_IP)), Cand("host", REMOTE_IP)
     p, q = Pair(h, a), Pair(h, a)
@@ -395,9 +405,11 @@ def test_a_debug_record_never_reaches_the_consent_watch_or_a_handler(monkeypatch
 
 # ---- the pinned aioice, for real: two Connections over loopback
 
-def test_two_real_aioice_connections_write_their_lines(monkeypatch):
-    assert aioice.__version__ == "0.10.2"       # a pin bump re-checks every record read here
-    monkeypatch.setattr(aioice.ice, "get_host_addresses", lambda use_ipv4, use_ipv6: ["127.0.0.1"])
+@pytest.mark.parametrize("homes", [1, 2])
+def test_two_real_aioice_connections_write_their_lines(monkeypatch, homes):
+    """HOMES addresses a side: with two, most paths are never tried, and all are counted."""
+    assert aioice.__version__ == "0.15.1"       # a pin bump re-checks every record read here
+    monkeypatch.setattr(aioice.ice, "get_host_addresses", lambda use_ipv4, use_ipv6: ["127.0.0.1"] * homes)
     lg = logging.getLogger("aioice.ice")
     (watch,) = [f for f in lg.filters if isinstance(f, ice_checks.ChecksWatch)]
     out, reached = [], []
@@ -431,14 +443,17 @@ def test_two_real_aioice_connections_write_their_lines(monkeypatch):
         root.removeHandler(h)
 
     summary = re.compile(
-        r"ice checks: end=completed@\d+\.\ds rto=\S+ pairs=1 peer-checks=\d+ "
+        r"ice checks: end=completed@\d+\.\ds rto=\S+ pairs=" + str(homes ** 2) + r" peer-checks=\d+ "
         r"use-candidate=(none|-?\d+\.\ds:host/host:[a-z-]+:started@\S+:succeeded@\S+) "
         r"in-progress-hits=\d+ first-hit=(none|-?\d+\.\ds:host/host:started@\S+)\Z")
     tops = [line for line in out if line.startswith("ice checks: ")]
     assert len(tops) == 2 and all(summary.match(t) for t in tops), out
     assert sorted(summary.match(t).group(1) == "none" for t in tops) == [False, True], out
-    assert sum(bool(re.fullmatch(r"ice checks host/host: pairs=1 succeeded=1@\d+\.\ds "
-                                 r"failed=0 open=0", line)) for line in out) == 2, out
+    ends = [re.fullmatch(r"ice checks host/host: pairs=(\d) succeeded=(\d)@\d+\.\ds failed=0 open=(\d)", line)
+            for line in out if line not in tops]
+    assert len(ends) == 2 and all(ends), out
+    for pairs, succeeded, still in (map(int, e.groups()) for e in ends):
+        assert (pairs, succeeded + still) == (homes ** 2, homes ** 2) and succeeded >= 1, out
     assert "127.0.0.1" not in "\n".join(out)
     floor = root.getEffectiveLevel()
     assert all(lv >= floor for lv in reached), (floor, reached)   # aioice prints nothing new

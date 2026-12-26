@@ -186,7 +186,7 @@ def test_bot_install_with_calls_off_and_no_pack_writes_a_chat_only_job(tmp_path)
     assert len(plists) == 1, plists
     job = plistlib.loads(plists[0].read_bytes())
     assert job["EnvironmentVariables"]["DC_CALLS"] == "off"
-    assert job["ProgramArguments"][1:3] == ["-m", "sessionphone.bridge.bot"]
+    assert job["ProgramArguments"][1:] == ["bot", "run", "probe"]     # bot run passes with DC_CALLS=off
 
 
 # ---- ack.write: every job's answer, without calls.py ---------------------------------

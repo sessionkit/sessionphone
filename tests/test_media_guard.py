@@ -93,7 +93,7 @@ def launchctl(*args):
     return subprocess.CompletedProcess(args, 0, "", "")
 
 service._launchctl = launchctl
-service.named_python = lambda *a, **k: sys.executable   # never a hard link in the venv
+service.named_python = lambda *a, **k: sys.executable   # bot run's exec_bot: never a hard link in the venv
 # the suite's sessionmail sends by an MTA (conftest.suite_carrier): the tripwire
 # `message` is a shell script, so its own resolver cannot be asked
 from sessionphone import settings
@@ -454,15 +454,16 @@ def require_sites() -> dict[str, str]:
 
 def _reaches(fn: ast.FunctionDef) -> set[str]:
     """The heavy modules a command's own code reaches: its deferred imports'
-    closures, and the launchd job's module when it installs one."""
+    closures, and the bot's module when it installs the job that runs it or
+    execs it (service.exec_bot: `bot run`, PHONE-342)."""
     pkg = "sessionphone"
     mods: set[str] = set()
     for n in ast.walk(fn):
         if isinstance(n, (ast.Import, ast.ImportFrom)):
             mods.update(_names(n, pkg))
-        if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "install"
+        if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in ("install", "exec_bot")
                 and isinstance(n.func.value, ast.Name) and n.func.value.id == "service"):
-            mods.add("sessionphone.bridge.bot")     # the job it writes runs this module
+            mods.add("sessionphone.bridge.bot")     # the job it writes, or the process it execs, runs this module
     return _heavy(mods)
 
 
@@ -493,8 +494,8 @@ def test_every_verb_that_reaches_the_pack_requires_it_and_no_other_does():
 
 def test_require_runs_first_in_each_media_verb():
     """Before anything else runs: only the docstring, web's own
-    `if ctx.invoked_subcommand is not None: return`, and a launchd verb's
-    `_need_launchd(<its own name>)`, which also writes nothing, may come first."""
+    `if ctx.invoked_subcommand is not None: return`, and a job verb's
+    `_need_manager(<its own name>)`, which also writes nothing, may come first."""
     for verb, fn in _commands():
         if verb not in MEDIA_VERBS:
             continue
@@ -503,7 +504,7 @@ def test_require_runs_first_in_each_media_verb():
             body.pop(0)
         if isinstance(body[0], ast.If) and "invoked_subcommand" in ast.unparse(body[0].test):
             body.pop(0)
-        if ast.unparse(body[0]) == f"_need_launchd({verb!r})":
+        if ast.unparse(body[0]) == f"_need_manager({verb!r})":
             body.pop(0)
         first = body[0]
         assert isinstance(first, ast.Try) and _require_calls(first), f"{verb}: {ast.unparse(first)[:120]}"

@@ -4,7 +4,7 @@
 SHELL := /usr/bin/env bash
 BUMP ?= patch
 # every tracked *.sh, and every tracked file whose FIRST line is a sh/bash shebang
-SHELLSCRIPTS := $(shell { git ls-files -z | xargs -0 awk 'FNR==1 && /^\#!\/(usr\/bin\/env )?(ba)?sh/ {print FILENAME}'; git ls-files '*.sh'; } | sort -u)
+SHELLSCRIPTS := $(shell { git ls-files -z | xargs -0 env LC_ALL=C awk 'FNR==1 && /^\#!\/(usr\/bin\/env )?(ba)?sh/ {print FILENAME}'; git ls-files '*.sh'; } | sort -u)
 .PHONY: help install test test-vision bridge lint format check browser build pypi-dist changelog release push publish
 
 help:  ## this list
@@ -61,7 +61,7 @@ pypi-dist:  ## wheel + sdist from tag v<version>, README links pinned to it; ref
 	  echo "pypi-dist: no scripts/pypi_readme.py in KIT_DIR=$(KIT_DIR); point KIT_DIR= at a sessionkit checkout (make pypi-dist KIT_DIR=/path/to/sessionkit), or set PYPI_README=" >&2; exit 1; fi; \
 	v="v$$(uv version --short)"; \
 	$(PYPI_README) tag-check --tag "$$v" --remote "$(PUBLIC_REMOTE)" || exit 1; \
-	stage="$$(mktemp -d)"; trap 'rm -rf "$${stage:?}"' EXIT; \
+	stage="$$(mktemp -d "$${TMPDIR:-/tmp}/pypi-dist.XXXXXX")"; trap 'rm -rf "$${stage:?}"' EXIT; \
 	git archive "$$v" | tar -x -C "$$stage"; \
 	$(PYPI_README) rewrite --repo sessionkit/sessionphone --ref "$$v" --root "$$stage" "$$stage/README.md"; \
 	(cd "$$stage" && uv build --out-dir "$(CURDIR)/dist"); \

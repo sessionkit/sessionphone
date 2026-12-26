@@ -14,6 +14,55 @@ under the new version.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-27
+
+### Added
+
+- Call an agent that isn't running and one sentence tells you so. The agent
+  finds a missed-call mail when it is back.
+- If the agent waits at a question on your Mac, the call says so.
+- The phone bot runs on Linux: `sessionphone bot install`.
+- Invite another agent into a call by name: `dc-invite CHAT NAME`.
+- Your agent gets a mail when no sound has come from the caller for ten seconds,
+  or a call never connected.
+- The Session View: a page in the chat that shows what the agent is doing, its
+  replies and your words: `sessionphone app view`.
+- A web app in a chat can have its own mailbox or file: `DC_XDC_APPS`.
+- A demo bot that any stranger can ring: `DC_PROFILE=demo`. It clears each chat
+  after an hour.
+- Your own program can judge signed approvals: `DC_APPROVAL_CHECK`. Off until
+  you name one.
+
+### Changed
+
+- Leave your Wi-Fi in the middle of a call, and the call goes on.
+- Calls through a strict firewall connect sooner. They could take 7 seconds.
+- On a call with only you, everything you say wakes the agent. It needs no name.
+- A busy Mac no longer starves a call. Run `sessionphone bot install` once to
+  get this.
+- A cloned voice uses the model VoiceMode is set to, so your Mac loads one
+  model, not two.
+
+### Fixed
+
+- Calls stayed silent for phones behind some routers.
+- The agent heard its own voice through a car's speaker and took it for you.
+- The chat said a call had dropped when you had just hung up.
+- After a rebuild of its tools, the bot could not start again.
+- `bot install` and `bot uninstall` could cut off a call. Now they refuse while
+  one is open.
+- `dc-invite` said a guest was on the call when the invite never left.
+- A message the bot had refused as busy could still be sent later.
+
+### Security
+
+- One bad packet from somebody on a call could stop every call. Now it is
+  dropped.
+- The call libraries are updated (aiortc 1.18.0, aioice 0.15.1), which closes
+  two faults a caller could use.
+- What a web app is sent no longer shows in the Mac's list of running programs.
+- Python files left in the bot's folder are no longer run at its next start.
+
 ## [0.4.1] - 2026-12-23
 
 ### A new install can link its owner again, and the first join is answered

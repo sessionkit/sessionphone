@@ -20,6 +20,8 @@ These are three settings on the bot's account:
 | `selfstatus`  | the line under the name                         |
 
 `sessionphone setup --name N --status S` sets the name and the status.
+At its start the bot makes the status begin with "Agent on VoiceMode": by those
+words the VoiceMode app shows the contact as an agent. S stays, under them.
 `sessionphone avatar` sets the picture, the `selfavatar` row:
 
 ```bash

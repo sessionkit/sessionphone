@@ -294,17 +294,20 @@ class FlagStuckAccount(FakeAccount):
         super().set_config(key, value)
 
 
-# main()'s order is bot_flag_off, then core_limit, then start_io: a bot=1
-# account has its flag turned off first, so core is told the REAL limit.
-# core_limit's own bot=1 branch (core told 0) is reached from main() only
-# when bot_flag_off fails; that branch's unit behaviour is pinned above.
+# main()'s order is agent_mark (the status's first words: test_agent_mark.py),
+# then bot_flag_off, then core_limit, then start_io, the last three with nothing
+# between (test_stranger_gate.py): a bot=1 account has its flag turned off
+# first, so core is told the REAL limit. core_limit's own bot=1 branch (core
+# told 0) is reached from main() only when bot_flag_off fails; that branch's
+# unit behaviour is pinned above.
+MARKED = ("set_config", "selfstatus", bot.AGENT_MARK)
 @pytest.mark.parametrize("make, config, want_calls, bot_limit", [
     (FakeAccount, {},
-     [("set_config", "download_limit", "1200000"), ("start_io",)], False),
+     [MARKED, ("set_config", "download_limit", "1200000"), ("start_io",)], False),
     (FakeAccount, {"bot": "1"},
-     [("set_config", "bot", "0"), ("set_config", "download_limit", "1200000"), ("start_io",)], False),
+     [MARKED, ("set_config", "bot", "0"), ("set_config", "download_limit", "1200000"), ("start_io",)], False),
     (FlagStuckAccount, {"bot": "1"},
-     [("set_config", "download_limit", "0"), ("start_io",)], True),
+     [MARKED, ("set_config", "download_limit", "0"), ("start_io",)], True),
 ], ids=["no-flag", "flag-on-turned-off", "flag-stuck-on"])
 def test_main_reads_the_policy_once_and_sets_core_before_io(phone_json, monkeypatch, tmp_path,
                                                             make, config, want_calls, bot_limit):

@@ -16,12 +16,11 @@ reverse-DNS guard included.
 Fakes only: tests/test_drop_box.py's fake `message`.
 """
 import os
-import pathlib
 import shutil
-import tempfile
 
 import pytest
 import test_drop_box as dropbox  # its fake `message` (Drop) and HOST; nothing in it is changed
+from _short_dir import short_dir
 
 from sessionphone import seat
 from sessionphone.bridge import dc_env, seatmail
@@ -42,7 +41,7 @@ def drop(tmp_path, monkeypatch):
 @pytest.fixture
 def web_root():
     """A scratch root with a SHORT path (a Unix socket path is capped at 104 bytes)."""
-    d = pathlib.Path(tempfile.mkdtemp(prefix="spb-", dir="/tmp"))
+    d = short_dir("spb-")
     yield d
     shutil.rmtree(d, ignore_errors=True)
 
@@ -174,6 +173,7 @@ def test_drop_web_legs_to_an_off_host_to_is_refused_at_start(drop, web_root, mon
     assert not [a for a in drop.argvs() if a[:1] == ["send"]]
 
 
+@pytest.mark.needs_localhost
 def test_drop_web_legs_to_an_on_host_to_starts(drop, web_root, monkeypatch, tmp_path):
     """The control: under the drop a To on this host still starts the call."""
     drop.box("alice")
@@ -181,6 +181,7 @@ def test_drop_web_legs_to_an_on_host_to_starts(drop, web_root, monkeypatch, tmp_
     assert rc == 0, out
 
 
+@pytest.mark.needs_localhost
 def test_mta_web_legs_to_an_off_host_to_starts(drop, web_root, monkeypatch, tmp_path):
     """The control: on an MTA the web call starts."""
     monkeypatch.setenv("SESSIONMAIL_SENDMAIL", MTA)

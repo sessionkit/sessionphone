@@ -430,6 +430,7 @@ def _one_outbox_pass(monkeypatch, tmp_path, account=None):
 
 # ---- the bot's pid file: written once it holds the account, never a stop -----
 
+@pytest.mark.needs_host  # bot.pid's record reads ps
 def test_the_bot_writes_its_pid_file_once_it_holds_the_account(rig, monkeypatch, tmp_path, pid_file_in_tmp):
     """bot.pid names this process, and its clean exit is booked to take it back."""
     registered = []
@@ -612,6 +613,7 @@ def test_dc_live_survives_a_spool_that_is_not_there_yet(tmp_path, made):
         assert "undelivered" not in r.stderr
 
 
+@pytest.mark.needs_host  # bin/bridge-check makes its scratch under /tmp, by design
 def test_bridge_check_reports_the_counts_and_never_fails_on_them(tmp_path):
     """Run on a scratch copy: its bin/, the real src and venv, and no bridge tests."""
     if not (REPO / ".venv" / "bin" / "python").exists():

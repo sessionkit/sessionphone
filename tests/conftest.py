@@ -159,7 +159,7 @@ _settings.forget_default_agent()
 _settings.FILE = _kept_file
 os.rmdir(_no_file_dir)
 
-from sessionphone import hearing, service
+from sessionphone import hearing, service, systemd
 
 
 class _R:
@@ -559,7 +559,7 @@ def fake_message(tmp_path, monkeypatch):
     exe = tmp_path / "message-bin" / "message"
     exe.parent.mkdir()
     exe.write_text(
-        "#!/usr/bin/env python3\n"
+        f"#!{sys.executable}\n"   # this interpreter, never the first python3 on PATH (a sandbox's may be Xcode's)
         "import json, os, pathlib, sys\n"
         f"d = pathlib.Path({str(rec)!r})\n"
         f"PROBE = {seatmail.PROBE_ARGS!r}\n"
@@ -642,8 +642,13 @@ def has_launchd(monkeypatch):
     """The suite's world is a Mac with launchd: the launchd verbs never run the
     real launchctl (FakeLaunchd stands in), so their host check passes on any
     host and under any PATH a test sets. tests/test_no_launchd.py puts the real
-    check back to fake a host without launchd."""
+    check back to fake a host without launchd. Nor does any test run the real
+    systemctl: tests/test_systemd.py has a fake for it."""
     monkeypatch.setattr(service, "launchd", lambda: True)
+
+    def no_systemctl(*args):
+        raise AssertionError(f"the real systemctl was asked: {args}")
+    monkeypatch.setattr(systemd, "_systemctl", no_systemctl)
 
 
 @pytest.fixture(autouse=True)
@@ -1032,3 +1037,29 @@ def suite_carrier(exe, sendmail=None):
         return {"kind": "mta", "path": value, "source": source, "why": ""}
     return {"kind": "refused", "path": None, "source": source,
             "why": f"{value!r} is not a carrier"}
+
+
+# ---- the worker fence's two marks (hermetic suites design v2, Lever B2) ------
+# As atomnote's conftest has them. Each is skipped when HERMETIC=1: a worker's
+# fence refuses a TCP bind and runs no ps, so a test that serves on 127.0.0.1 or
+# reads the process table runs in a host's whole suite and is skipped, by name,
+# in the fence. tests/test_hermetic_marks.py measures these hooks.
+HERMETIC_MARKS = {
+    "needs_localhost": "binds or connects a TCP port on 127.0.0.1",
+    "needs_host": "needs the host: the process table (ps), a pty, the real ssh, a sibling repo or a model cache",
+}
+
+
+def pytest_configure(config):
+    for name, why in HERMETIC_MARKS.items():
+        config.addinivalue_line("markers", f"{name}: {why}; skipped when HERMETIC=1")
+
+
+def pytest_collection_modifyitems(config, items):
+    if os.environ.get("HERMETIC") != "1":
+        return
+    for item in items:
+        for name in HERMETIC_MARKS:
+            if item.get_closest_marker(name):
+                item.add_marker(pytest.mark.skip(reason=f"{name}: HERMETIC=1"))
+                break

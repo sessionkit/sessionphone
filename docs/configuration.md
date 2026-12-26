@@ -40,6 +40,7 @@ your launchd job.
 | What | Where |
 | --- | --- |
 | the job's plist, mode 0600 | `~/Library/LaunchAgents/dev.sessionkit.phone.bot.<agent>.plist` |
+| on Linux, the unit in its place, mode 0600 | `~/.config/systemd/user/dev.sessionkit.phone.bot.<agent>.service` |
 | the job's label | `dev.sessionkit.phone.bot.<agent>`, in `gui/<uid>` |
 | the account and keys | `<root>/accounts/` |
 | the outbox, where the `dc-*` tools leave jobs | `<root>/outbox/` (`DC_OUTBOX`) |
@@ -65,6 +66,10 @@ environment:
 - `SESSIONPHONE_ROOT`: the root the installing shell had, else the one
   `phone.json` saved for this bot
 - `PYTHONUNBUFFERED=1`
+- `SESSIONPHONE_JOB=1`: marks the job's own `sessionphone bot run NAME`. That
+  run starts a calls-on bot whose media pack is gone for chat, refusing each
+  call, where a `bot run` typed in a shell refuses (exit 2). It is no
+  setting, and `bot run` does not pass it on to the bot
 - every `DC_*` in the installing shell that is not empty, and every one
   `phone.json` saved for this bot that the shell does not set
 - `DC_AGENT`, always set to the agent's name

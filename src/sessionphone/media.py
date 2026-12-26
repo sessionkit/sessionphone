@@ -12,8 +12,17 @@ no channels seed, and no traceback.
 the bot they start never imports the pack, so `require()` lets them pass. A
 calls-on bot without the pack still refuses, as before.
 
-The bot itself asks too, because launchd runs it as `python -m
-sessionphone.bridge.bot`, never through the CLI. `missing()` answers at start.
+The launchd job is the exception (PHONE-342). It runs `sessionphone bot run
+NAME`, and that `bot run` passes without the pack: it execs the bot, and the
+bot comes online for chat and refuses each call itself (PHONE-145). A dead
+bot would help nobody, and the pack can go in a uv reinstall that leaves the
+tool folder working. `bot run` knows the job started it by JOB_VAR, which
+service.job() writes into the job's environment (job_started). A `bot run`
+typed in a shell has no JOB_VAR and keeps its refusal.
+
+The bot itself asks too, because it is the bot module (`python -m
+sessionphone.bridge.bot`, what `bot run` execs) that runs calls, and nothing
+in front of it checks on the job's path. `missing()` answers at start.
 `gone()` answers under a live bot, whose loaded modules hide a pack that has
 been removed from disk since. `calls_refused()` is the words it refuses a
 call with.
@@ -44,6 +53,15 @@ WHY = "the bot, calls and the web page use it for WebRTC audio and passkeys"
 # without it when DC_CALLS=off. The call sites in cli.py stay as
 # they are; the condition lives here.
 CALLS_ONLY = ("bot install", "bot run")
+# The verb the launchd job runs: it passes without the pack when job_started().
+JOB_VERB = "bot run"
+# service.job() writes JOB_VAR=JOB_VALUE into the launchd job's environment, so
+# `bot run` can tell the job from a run typed in a shell. Not DC_<NAME>: DC_* are
+# the user's settings, carried from the installing shell and saved in phone.json;
+# this marker is no setting, and only job() writes it. SESSIONPHONE_ is the
+# package's own prefix (SESSIONPHONE_ROOT is in the job's environment too).
+JOB_VAR = "SESSIONPHONE_JOB"
+JOB_VALUE = "1"
 
 
 class Missing(Exception):
@@ -107,6 +125,13 @@ def _fresh_spec(name: str):
         if spec is not None:
             return spec
     return None
+
+
+def job_started(environ=None) -> bool:
+    """Did the launchd job start this process? JOB_VAR is JOB_VALUE: only
+    service.job() writes it, into the job's plist."""
+    e = os.environ if environ is None else environ
+    return e.get(JOB_VAR) == JOB_VALUE
 
 
 def calls_off(environ=None) -> bool:
@@ -179,15 +204,20 @@ def require(verb: str) -> None:
     """Refuse `verb` (raise Missing) unless every module of the pack can be found.
 
     Call it FIRST in a media verb, before anything is written. `bot install`
-    checks here for the job it writes: the job runs this venv's own
-    interpreter (`procname.named_python()` hard-links it), so a check in this
-    process answers for the job.
+    checks here for the job it writes: the job's `bot run` execs this venv's
+    own interpreter (`procname.named_python()` hard-links it), so a check in
+    this process answers for the job.
 
     `bot install` and `bot run` pass with DC_CALLS=off (CALLS_ONLY): the bot
     they start then never imports the pack. Any other DC_CALLS keeps the
-    refusal.
+    refusal, except for the launchd job's `bot run` (JOB_VERB, job_started):
+    it passes, and the bot it execs comes online for chat and refuses each
+    call itself (PHONE-145), so a pack lost in a reinstall never leaves the
+    bot down. `bot install` still refuses a calls-on job without the pack.
     """
     if verb in CALLS_ONLY and calls_off():
+        return
+    if verb == JOB_VERB and job_started():
         return
     names = missing()
     if names:

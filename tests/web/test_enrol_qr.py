@@ -172,6 +172,7 @@ def test_web_enrol_with_no_address_a_phone_can_open_prints_no_qr_and_says_why(tm
 
 # ---- `sessionphone web` prints it, and an enrol by QR logs no code --------
 
+@pytest.mark.needs_localhost
 def test_run_prints_the_qr_and_an_enrol_by_it_logs_no_code(tmp_path, monkeypatch, softkey, caplog, capsys):
     """R1 + SC1 for `sessionphone web`, and SC2: the phone opens the QR's URL (the
     fragment is never sent: the GET is `/`), checks the code, makes the passkey.
@@ -234,6 +235,7 @@ def test_run_prints_the_qr_and_an_enrol_by_it_logs_no_code(tmp_path, monkeypatch
     assert [m for m in out if code in m] == [m for m in out if m.startswith("  enrol code: ")]  # one code line
 
 
+@pytest.mark.needs_localhost
 def test_run_with_no_address_a_phone_can_open_says_why_in_one_line(tmp_path, capsys):
     out = []
     rc = srvmod.run(tmp_path / "web", port=0, host="127.0.0.1", tls=None, origins=(), echo=out.append,
@@ -243,6 +245,7 @@ def test_run_with_no_address_a_phone_can_open_says_why_in_one_line(tmp_path, cap
     assert out[i + 1].startswith("  no QR: ") and qr_rows(out) == [], out
 
 
+@pytest.mark.needs_localhost
 def test_run_prints_no_qr_when_no_code_is_printed(tmp_path, monkeypatch, softkey):
     """Every origin has a passkey: no code, so no QR either."""
     monkeypatch.setattr(srvmod, "tailnet_name", lambda: TAILNET)
@@ -284,6 +287,7 @@ async def _enrol_with(port: int, origin: str, code: str, key) -> tuple[dict, dic
 
 @pytest.mark.parametrize(("first", "second"), [("fragment", "typed"), ("typed", "fragment"),
                                                ("fragment", "fragment")])
+@pytest.mark.needs_localhost
 def test_a_code_used_once_is_refused_the_second_time(tmp_path, softkey, first, second):
     """The second try is on ANOTHER address (a second RP), so 'this address has a
     passkey' cannot be what refuses it: the code is spent. The fragment's code is

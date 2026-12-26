@@ -84,6 +84,7 @@ def check(copy, env):
                           text=True, check=False, timeout=120)
 
 
+@pytest.mark.needs_host  # bin/bridge-check makes its scratch under /tmp, by design
 def test_a_long_tmpdir_is_all_green_and_leaves_nothing(rig):
     copy, env, long_tmp, seen = rig
     stand_in(copy, BINDS_UNDER_TMPDIR)
@@ -96,6 +97,7 @@ def test_a_long_tmpdir_is_all_green_and_leaves_nothing(rig):
     assert kept(env) == []                          # a green run keeps nothing
 
 
+@pytest.mark.needs_host  # bin/bridge-check makes its scratch under /tmp, by design
 def test_an_over_long_socket_path_is_said_in_words(rig):
     copy, env, _, seen = rig
     stand_in(copy, BINDS_TOO_LONG)
@@ -107,6 +109,7 @@ def test_an_over_long_socket_path_is_said_in_words(rig):
     assert not Path(seen.read_text()).parent.exists()   # removed on a failing run too
 
 
+@pytest.mark.needs_host  # bin/bridge-check makes its scratch under /tmp, by design
 def test_an_ordinary_failure_is_not_blamed_on_the_path(rig):
     copy, env, _, _ = rig
     stand_in(copy, "raise SystemExit('a real failure')\n")
@@ -115,6 +118,7 @@ def test_an_ordinary_failure_is_not_blamed_on_the_path(rig):
     assert "104-byte" not in r.stdout
 
 
+@pytest.mark.needs_host  # bin/bridge-check makes its scratch under /tmp, by design
 def test_a_killed_run_removes_its_scratch_root(rig):
     copy, env, _, seen = rig
     stand_in(copy, WAITS)
@@ -147,6 +151,7 @@ raise SystemExit("counts seen: self_cuts=1 caller_cuts=0")
 '''
 
 
+@pytest.mark.needs_host  # bin/bridge-check makes its scratch under /tmp, by design
 def test_a_red_run_keeps_its_logs_and_scratch_files(rig):
     copy, env, _, seen = rig
     stand_in(copy, FAILS_WITH_EVIDENCE, "test_fails.py")
@@ -160,6 +165,7 @@ def test_a_red_run_keeps_its_logs_and_scratch_files(rig):
     assert not Path(seen.read_text()).parent.exists()   # the scratch root itself still went
 
 
+@pytest.mark.needs_host  # bin/bridge-check makes its scratch under /tmp, by design
 def test_only_the_newest_ten_red_runs_are_kept(rig):
     copy, env, _, _ = rig
     base = Path(env["XDG_CACHE_HOME"]) / "sessionphone" / "bridge-check"

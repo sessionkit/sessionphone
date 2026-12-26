@@ -7,7 +7,8 @@ decides: when it dropped, how long the call ran, and how long before the close
 the caller's last audio was heard. A caller talking into a dead call learns it
 from the chat. A call the bot ended (dc-hangup, a decline while ringing, the
 bot being stopped) posts nothing: the bot says so with by_bot=True, never by
-the wording of its reason. The post runs off the event loop; a send that fails
+the wording of its reason. A call the caller hung up posts nothing either: the
+far side closed it cleanly, and his sound was there until the close. The post runs off the event loop; a send that fails
 is logged and never stops the transcript.
 
 Fakes only: no account, no rpc-server, no call, no TTS.
@@ -136,6 +137,47 @@ def test_a_core_call_ended_event_is_a_drop_too(rig) -> None:
     s = _session(rig)
     _close(s, "CallEnded event")
     assert len(rig.account.posted) == 1 and LINE.match(rig.account.posted[0][1])
+
+
+@pytest.mark.parametrize("why", ["connection closed", "CallEnded event"])
+def test_a_caller_who_hangs_up_posts_nothing(rig, why) -> None:
+    s = _session(rig, heard_ago=0.4)
+    _close(s, why)
+    assert rig.account.posted == []
+    assert s.transcripts == [True]
+    assert any("the caller hung up" in m for m in rig.logs), rig.logs
+
+
+@pytest.mark.parametrize("why, heard_ago", [
+    ("connection failed", 0.4),     # it failed under him: no hang-up closes that way
+    ("connection closed", 6.0),     # a silence, then the close: he may have talked into it
+    ("CallEnded event", 6.0),
+    ("connection closed", None),    # never heard at all
+])
+def test_a_call_that_was_lost_is_still_told(rig, why, heard_ago) -> None:
+    s = _session(rig, heard_ago=heard_ago)
+    _close(s, why)
+    assert len(rig.account.posted) == 1
+
+
+def test_a_consent_check_that_gave_up_is_no_hang_up(rig, monkeypatch) -> None:
+    """aioice closes the connection itself then, and it reads `connection closed`."""
+    seen = []
+    monkeypatch.setattr(calls, "consent_misses", lambda pc: seen.append(pc) or 6)
+    s = _session(rig, heard_ago=0.4)
+    pc = s.pc
+    _close(s, "connection closed")
+    assert len(rig.account.posted) == 1
+    assert seen and all(p is pc for p in seen)     # this call's own connection
+
+
+def test_a_consent_check_that_cannot_be_read_is_judged_by_the_rest(rig, monkeypatch) -> None:
+    def boom(pc):
+        raise RuntimeError("x")
+    monkeypatch.setattr(calls, "consent_misses", boom)
+    s = _session(rig, heard_ago=0.4)
+    _close(s, "connection closed")
+    assert rig.account.posted == [] and s.transcripts == [True]
 
 
 def test_a_call_the_bot_ended_posts_nothing(rig) -> None:

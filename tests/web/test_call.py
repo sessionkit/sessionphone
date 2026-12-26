@@ -17,13 +17,13 @@ import re
 import shutil
 import socket
 import struct
-import tempfile
 import time
 import types
 from pathlib import Path
 
 import numpy as np
 import pytest
+from _short_dir import short_dir
 from aiortc import RTCConfiguration, RTCPeerConnection, RTCSessionDescription
 from aiortc.mediastreams import MediaStreamTrack
 from av import AudioFrame
@@ -117,9 +117,9 @@ def sdp_hosts(sdp: str) -> set[str]:
 @pytest.fixture
 def short_root():
     """A scratch root with a SHORT path: macOS caps a Unix socket path at 104
-    bytes, and pytest's tmp_path is longer. Under /tmp, removed after the test;
-    no keeper scans it."""
-    d = Path(tempfile.mkdtemp(prefix="spw-", dir="/tmp"))
+    bytes, and pytest's tmp_path is longer. Under /tmp, else the temp dir
+    (_short_dir), removed after the test; no keeper scans it."""
+    d = short_dir("spw-")
     yield d
     shutil.rmtree(d, ignore_errors=True)
 
@@ -426,6 +426,7 @@ def test_a_wait_that_runs_out_names_itself():
     assert "expired: a reply that never comes, the rig's own wait" in w.report(ei.value, 40)
 
 
+@pytest.mark.needs_localhost
 def test_a_failed_body_carries_the_rig_report(tmp_path, softkey):
     async def body(rig):
         await rig.signed_in()
@@ -439,6 +440,7 @@ def test_a_failed_body_carries_the_rig_report(tmp_path, softkey):
     assert "desk: dialling False, sessions []" in note and "best RMS 0.0 vs FLOOR 300" in note
 
 
+@pytest.mark.needs_localhost
 def test_a_failed_call_times_ice_and_the_loud_frame(tmp_path, softkey):
     async def body(rig):
         ws = await rig.signed_in()
@@ -454,6 +456,7 @@ def test_a_failed_call_times_ice_and_the_loud_frame(tmp_path, softkey):
     assert re.search(r"call \d+: echo_mode True", note), note
 
 
+@pytest.mark.needs_localhost
 def test_a_report_that_breaks_never_hides_the_failure(tmp_path, softkey, monkeypatch):
     def broken(self, exc=None, timeout=None):
         raise RuntimeError("no report")
@@ -467,6 +470,7 @@ def test_a_report_that_breaks_never_hides_the_failure(tmp_path, softkey, monkeyp
     assert "call rig report could not be made: RuntimeError('no report')" in ei.value.__notes__
 
 
+@pytest.mark.needs_localhost
 def test_the_body_timeout_names_the_wait_it_cut_short(tmp_path, softkey):
     async def body(rig):
         await watch().wait(asyncio.get_running_loop().create_future(), 30, "a slow thing")
@@ -479,6 +483,7 @@ def test_the_body_timeout_names_the_wait_it_cut_short(tmp_path, softkey):
 
 # ---- the call ---------------------------------------------------------------
 
+@pytest.mark.needs_localhost
 def test_the_ears_hear_the_caller_then_the_end(short_root, softkey):
     async def body(rig):
         ws = await rig.signed_in()
@@ -507,6 +512,7 @@ def test_the_ears_hear_the_caller_then_the_end(short_root, softkey):
     run(short_root, softkey, body, legs=True)
 
 
+@pytest.mark.needs_localhost
 def test_the_mouth_reaches_the_caller(short_root, softkey):
     async def body(rig):
         ws = await rig.signed_in()
@@ -539,6 +545,7 @@ def echo_call(tmp_path):
     return body
 
 
+@pytest.mark.needs_localhost
 def test_echo_mode_has_no_sockets_and_plays_the_caller_back(tmp_path, softkey):
     run(tmp_path, softkey, echo_call(tmp_path), legs=False)
 
@@ -563,6 +570,7 @@ def late_ice(monkeypatch):
     return starts
 
 
+@pytest.mark.needs_localhost
 def test_the_echo_test_holds_when_ice_is_late(tmp_path, softkey, late_ice):
     """The old rig began heard()'s window before ICE, so this failed it every
     time. Cued on the client's ICE and the track's first frame, it passes, and
@@ -572,6 +580,7 @@ def test_the_echo_test_holds_when_ice_is_late(tmp_path, softkey, late_ice):
     assert len(late_ice) == 2 and time.monotonic() - t0 >= ICE_LATE_S
 
 
+@pytest.mark.needs_localhost
 def test_a_silent_echo_still_fails_when_ice_is_late(tmp_path, softkey, late_ice, monkeypatch):
     """The same late ICE with the echo gone silent (the server's track is given
     nothing to play): the caller is never heard back, and the echo test fails
@@ -654,6 +663,7 @@ def test_heard_on_a_stalled_track_fails_at_its_deadline(monkeypatch):
     assert "expired: the first frame on the call's track, the rig's own wait" in w.report(ei.value)
 
 
+@pytest.mark.needs_localhost
 def test_busy_while_a_call_is_live(tmp_path, softkey):
     async def body(rig):
         a = await rig.signed_in()
@@ -669,6 +679,7 @@ def test_busy_while_a_call_is_live(tmp_path, softkey):
     run(tmp_path, softkey, body, legs=False)
 
 
+@pytest.mark.needs_localhost
 def test_busy_holds_while_the_first_answer_is_still_being_made(tmp_path, softkey, monkeypatch):
     """Two offers at once: the first is not in `sessions` until its answer is made
     (ICE gathering), and the second must still be told busy."""
@@ -698,6 +709,7 @@ def test_busy_holds_while_the_first_answer_is_still_being_made(tmp_path, softkey
     run(tmp_path, softkey, body, legs=False)
 
 
+@pytest.mark.needs_localhost
 def test_a_bad_offer_does_not_leave_the_line_busy(tmp_path, softkey):
     async def body(rig):
         ws = await rig.signed_in()
@@ -708,6 +720,7 @@ def test_a_bad_offer_does_not_leave_the_line_busy(tmp_path, softkey):
     run(tmp_path, softkey, body, legs=False)
 
 
+@pytest.mark.needs_localhost
 def test_a_socket_closed_mid_call_ends_it_and_the_taps_hear_e(short_root, softkey):
     async def body(rig):
         ws = await rig.signed_in()
@@ -730,6 +743,7 @@ def test_a_socket_closed_mid_call_ends_it_and_the_taps_hear_e(short_root, softke
     run(short_root, softkey, body, legs=True)
 
 
+@pytest.mark.needs_localhost
 def test_a_call_after_a_hangup_is_not_busy(tmp_path, softkey):
     async def body(rig):
         ws = await rig.signed_in()
@@ -748,6 +762,7 @@ def test_a_call_after_a_hangup_is_not_busy(tmp_path, softkey):
     ({"type": "ice", "candidate": None}, "no call"),
     ({"type": "hangup"}, "no call"),
 ])
+@pytest.mark.needs_localhost
 def test_bad_call_messages_are_answered_and_leave_no_call(tmp_path, softkey, msg, why):
     async def body(rig):
         ws = await rig.signed_in()
@@ -758,6 +773,7 @@ def test_bad_call_messages_are_answered_and_leave_no_call(tmp_path, softkey, msg
     run(tmp_path, softkey, body, legs=False)
 
 
+@pytest.mark.needs_localhost
 def test_a_trickled_candidate_is_taken(tmp_path, softkey):
     async def body(rig):
         ws = await rig.signed_in()
@@ -771,6 +787,7 @@ def test_a_trickled_candidate_is_taken(tmp_path, softkey):
     run(tmp_path, softkey, body, legs=False)
 
 
+@pytest.mark.needs_localhost
 def test_a_rig_call_offers_and_answers_on_loopback_only(tmp_path, softkey):
     """The loopback_ice fixture holds for both peers: the client's offer and the
     server's answer carry 127.0.0.1 candidates and no others, and the call's ICE
@@ -980,6 +997,7 @@ async def until(cond, seconds=5.0):
         await asyncio.sleep(0.05)
 
 
+@pytest.mark.needs_localhost
 def test_t7_legs_with_a_seat_follows_the_call_from_registration_and_mails_its_turn(short_root, softkey, tmp_path,
                                                                                     fake_message):
     seat, heard_dir = seat_and_heard(tmp_path)
@@ -1006,6 +1024,7 @@ def test_t7_legs_with_a_seat_follows_the_call_from_registration_and_mails_its_tu
     assert "\nfrom: owner\n" in m.get_content()
 
 
+@pytest.mark.needs_localhost
 def test_t7_close_stamps_the_end_before_e_call_ended_and_stop_awaits_the_drain(short_root, softkey, tmp_path,
                                                                                 fake_message, monkeypatch):
     seat, heard_dir = seat_and_heard(tmp_path)
@@ -1057,6 +1076,7 @@ def test_t7_stop_waits_for_a_follower_still_draining(tmp_path, fake_message):
     assert any("draining 1 call(s)" in m for m in logs) and fake_message.calls() == []
 
 
+@pytest.mark.needs_localhost
 def test_t7_echo_mode_follows_nothing_and_mails_no_one(tmp_path, softkey, fake_message):
     seat, heard_dir = seat_and_heard(tmp_path)
 
@@ -1071,6 +1091,7 @@ def test_t7_echo_mode_follows_nothing_and_mails_no_one(tmp_path, softkey, fake_m
     assert fake_message.calls() == []
 
 
+@pytest.mark.needs_localhost
 def test_t7_legs_with_no_seat_follows_nothing(short_root, softkey):
     """Build note 5: a desk with the legs and no seat (only a test builds one; the serve
     path refuses --legs with no seat named) starts no follower."""
@@ -1202,6 +1223,7 @@ def test_t8_legs_refuses_with_no_signer(short_root, tmp_path, monkeypatch, fake_
     assert rc == 2 and out[0].startswith("sessionphone web: no signer: DC_SIGNER_SOCK is not set")
 
 
+@pytest.mark.needs_localhost
 @pytest.mark.parametrize("comment", ["alice-chat seat", "alice-chat@relay.example seat"])
 def test_t8_legs_starts_when_the_key_is_the_web_seats(short_root, tmp_path, monkeypatch, fake_message,
                                                      seat_key, comment):
@@ -1211,6 +1233,7 @@ def test_t8_legs_starts_when_the_key_is_the_web_seats(short_root, tmp_path, monk
     assert fake_message.probes() == 1 and fake_message.calls() == []      # the probe sent nothing
 
 
+@pytest.mark.needs_localhost
 def test_t8_run_with_legs_prints_the_to_and_the_reply_to_at_start(short_root, tmp_path, monkeypatch, seat_key):
     from sessionphone.web import server as srvmod
     seat_key("alice-chat seat")                                    # the key is the web seat's (PHONE-72 2b)
@@ -1242,6 +1265,7 @@ def test_t8_cli_legs_with_a_mail_to_that_is_no_address_exits_2(short_root, monke
     assert not root.exists()
 
 
+@pytest.mark.needs_localhost
 def test_t8_legs_keeps_a_bare_mail_to(short_root, tmp_path, monkeypatch, fake_message, seat_key):
     """PHONE-248 (reverses build-002 review N3): `--mail-to alice` is the box alice on
     this host. sessionmail adds the host to a bare To on both carriers (measured), so
@@ -1254,6 +1278,7 @@ def test_t8_legs_keeps_a_bare_mail_to(short_root, tmp_path, monkeypatch, fake_me
                            f"Reply-To calls+web-<N>@{TURN_HOST} ")
 
 
+@pytest.mark.needs_localhost
 def test_t8_run_in_echo_mode_says_nothing_of_turns(tmp_path, monkeypatch):
     """A seat nameable from the env (DC_MAILTO) changes nothing in echo mode.
     (The --mail-to FLAG without --legs is refused: PHONE-137, below.)"""
@@ -1331,6 +1356,7 @@ def assert_no_traceback(caplog, capsys) -> None:
     assert "Traceback" not in out + err and "ConnectionClosed" not in out + err, out + err
 
 
+@pytest.mark.needs_localhost
 def test_a_drop_mid_call_logs_one_conn_line_and_ends_the_call(tmp_path, softkey, caplog, capsys):
     """SC1 (during a call) and SC2 (echo): one row, no traceback, the call ended."""
     async def body(rig):
@@ -1347,6 +1373,7 @@ def test_a_drop_mid_call_logs_one_conn_line_and_ends_the_call(tmp_path, softkey,
     assert_no_traceback(caplog, capsys)
 
 
+@pytest.mark.needs_localhost
 def test_a_drop_mid_call_still_ends_it_and_releases_the_legs(short_root, softkey):
     """SC2 with the legs: the ears' tap hears "E call-ended", the call leaves the
     registry, and a new call is not busy. (A guard: on_close runs in the finally.)"""
@@ -1369,6 +1396,7 @@ def test_a_drop_mid_call_still_ends_it_and_releases_the_legs(short_root, softkey
     run(short_root, softkey, body, legs=True)
 
 
+@pytest.mark.needs_localhost
 def test_a_clean_close_mid_call_ends_it_with_no_conn_line(tmp_path, softkey, caplog, capsys):
     """SC4: a 1000 close is not news. The call ends as before; no conn row, no traceback."""
     async def body(rig):
@@ -1395,6 +1423,7 @@ def json_rows(out: str) -> list[dict]:
     return rows
 
 
+@pytest.mark.needs_localhost
 def test_call_start_and_end_are_json_rows_beside_the_auth_rows(tmp_path, softkey, monkeypatch, capsys):
     """SC3, through `sessionphone web` itself (server.run, echo mode): the pane is
     stdout, where the auth rows go (_log). The call's start and end must be JSON
@@ -1473,6 +1502,7 @@ def test_the_desk_reads_dc_caller_name_when_none_is_handed_in(tmp_path, monkeypa
 
 @pytest.mark.parametrize(("flag", "env", "want"), [
     (None, None, "owner"), ("Ada", None, "Ada"), (None, "Bea", "Bea"), ("Ada", "Bea", "Ada"), ("  ", "Bea", "Bea")])
+@pytest.mark.needs_localhost
 def test_run_reads_the_setting_once_and_hands_it_to_both_sites(tmp_path, monkeypatch, flag, env, want):
     """server.run: --caller-name, else $DC_CALLER_NAME, else `owner`, to the server
     (auth-ok, a passkey's label) AND the desk (each turn's mail): one value."""

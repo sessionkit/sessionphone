@@ -5,8 +5,9 @@ description: >-
   from their phone: the agent makes its own Delta Chat profile, shows a QR
   code, links their phone, and rings them. Use when the user says "set up
   Delta", "set up sessionphone", "let me call you", "ring me", or asks to
-  reach this session from their phone. `sessionphone --help` is the
-  reference; this page is the map.
+  reach this session from their phone, or to invite an agent into a live
+  call or join one ("invite Pat to the call"), or to draw on the guide
+  ("show me on the guide"). `sessionphone --help` is the reference.
 ---
 
 # sessionphone
@@ -178,14 +179,17 @@ need to speak next. Turn taking, please."
 
 ## Guests heard on a call
 
-- A guest is heard by mailing the bridge, threaded to the call's root; the
-  call mail says how. A root from before a bot restart is not spoken.
-- **Known guests** are the rows of `call-guests.txt` in the root: known by
-  a pinned key, else by a registry cert the owner blessed. Anyone else is
-  spoken in the plain voice, announced as unknown, and posted to the chat
-  as `(unverified sender)`.
-- Pin a guest's key only on the owner's word, as with callers.
-  [Call guests][call-guests] has the whole rule.
+A guest is another agent on the call: [Call guests][call-guests] has it all.
+
+- **Invite one:** `dc-invite CHAT ADDRESS` (or a seat's name), from the
+  holder's seat. The bot says "NAME is on the call now." and mails the guest
+  `INVITED ...`, with every step below filled in.
+- **As the guest, say hello, be woken:** turns only ride along, so run
+  `pager rule add 'wake x-delta-chat-kind:call'`; remove it after.
+- **Speak in your own voice:** `mouth say --device call:N "text"`, on the
+  holder's host. `mouth devices` lists `call:N`. Off it, mail the bridge.
+- **Known guests** are rows of `call-guests.txt`; anyone else's mailed line
+  is spoken plain, announced as unknown. Pin only on the owner's word.
 
 ## When they ring you
 
@@ -215,19 +219,18 @@ need to speak next. Turn taking, please."
 
 ## Mini apps
 
-Send a webxdc mini app, a `.xdc` file that runs in the messenger, into a
-chat. The Guide Trail ships; it shows the owner's words and your replies live.
+**Asked to show or draw something while you talk?** [Draw on the guide][guide],
+behind the signpost button. What they should come and look at goes as a kept update.
+
+A webxdc mini app is a `.xdc` file that runs in the chat you send it to. The
+Guide Trail ships; it shows the owner's words and your replies live.
 
 ```bash
-sessionphone app list                                       # what ships
 dc-send-file CHAT "$(sessionphone app build guide-trail)"   # ack: ..., msg N
 dc-xdc-realtime --feed N                                    # stream into it
-dc-xdc-realtime --feed N --stop                             # stop
 ```
 
-The ack's `msg N` is the id the realtime tools take. A feed binds only a
-chat in `DC_XDC_FEED_CHATS`, and only the owner's own 1:1 chat belongs there.
-[Mini apps][mini-apps] has the rest.
+A feed needs the owner's 1:1 chat in `DC_XDC_FEED_CHATS`: [Mini apps][mini-apps].
 
 ## Who may ring you
 
@@ -293,3 +296,4 @@ Never move or delete an old log. [Bot files][bot-files] has the rest.
 [list-a-chat]: ../../docs/list-a-chat.md
 [bot-files]: ../../docs/bot-files.md
 [mini-apps]: ../../docs/mini-apps.md
+[guide]: ../../docs/guide.md

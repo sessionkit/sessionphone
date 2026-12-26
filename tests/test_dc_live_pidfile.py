@@ -136,7 +136,11 @@ def _python(*args: str, shows: str | None = None) -> tuple[list[str], str, bool]
     own = ["-c", SLEEP, *args]
     if shows is None:
         return [sys.executable, *own], " ".join(own), True
-    return ["bash", "-c", 'exec -a "$0" "$@"', shows, sys.executable, *own], " ".join(own), True
+    # PYTHONHOME: a standalone build (uv's) takes its home from argv[0], and under a
+    # made-up one dies before its own code, "No module named 'encodings'". env execs
+    # bash, bash execs python: one pid, and ps shows SHOWS all the same.
+    return ["env", f"PYTHONHOME={sys.base_prefix}", "bash", "-c", 'exec -a "$0" "$@"', shows, sys.executable,
+            *own], " ".join(own), True
 
 
 def _named(argv0: str) -> tuple[list[str], str, bool]:
@@ -153,6 +157,7 @@ SHOWS = [pytest.param(None, id="as-invoked"), pytest.param(FRAMEWORK, id="framew
 
 @pytest.mark.parametrize("args", [("-m", "sessionphone.bridge.bot", "claude-xrig"),
                                   ("/venv/bin/sessionphone", "bot", "run")])
+@pytest.mark.needs_host  # the process table: the fence runs no ps
 def test_a_python_stand_in_is_ready_though_ps_never_shows_sys_executable(args):
     """A framework CPython re-execs as its Python.app binary, so ps never shows
     sys.executable. The rig waited for it and timed out on every case. Ready
@@ -166,6 +171,7 @@ def test_a_python_stand_in_is_ready_though_ps_never_shows_sys_executable(args):
 
 # ---- the six measured cases, one test each -----------------------------------
 
+@pytest.mark.needs_host  # the process table: the fence runs no ps
 @pytest.mark.parametrize("shows", SHOWS)
 def test_row1_the_real_launchd_form_is_this_roots_bot_and_no_other_roots(tmp_path, shows):
     """`python -m sessionphone.bridge.bot A`, with its bot.pid in its root: a bot
@@ -182,6 +188,7 @@ def test_row1_the_real_launchd_form_is_this_roots_bot_and_no_other_roots(tmp_pat
         assert f"no {other / 'bot.pid'}" in r.stderr
 
 
+@pytest.mark.needs_host  # the process table: the fence runs no ps
 def test_row2_another_agents_bot_whose_name_starts_with_this_one_is_not_this_bot(tmp_path):
     """A bot for agent A-2 (its argv carries `sessionphone.bridge.bot A` as a
     prefix) runs on its own root. A's root has no bot: NOT running. A-2's own
@@ -199,6 +206,7 @@ def test_row2_another_agents_bot_whose_name_starts_with_this_one_is_not_this_bot
     pytest.param("grep", "grep sessionphone.bridge.bot {agent}", id="row4-grep"),
     pytest.param("regex dot", "sessionphoneXbridgeXbot {agent}", id="row5-regex-dot"),
 ])
+@pytest.mark.needs_host  # the process table: the fence runs no ps
 def test_rows3_to_5_a_process_whose_argv_carries_the_bots_name_is_no_bot(tmp_path, case, argv0):
     """A `tail -f` of a file named after the bot, an editor or grep with the
     string in its argv, and `sessionphoneXbridgeXbot` (`.` is a regex
@@ -211,6 +219,7 @@ def test_rows3_to_5_a_process_whose_argv_carries_the_bots_name_is_no_bot(tmp_pat
         assert f"no {root / 'bot.pid'}" in r.stderr
 
 
+@pytest.mark.needs_host  # the process table: the fence runs no ps
 @pytest.mark.parametrize("shows", SHOWS)
 def test_row6_the_foreground_bot_run_form_is_this_roots_bot(tmp_path, shows):
     """`sessionphone bot run` runs the bot in-process: its argv never carries
@@ -227,6 +236,7 @@ def test_row6_the_foreground_bot_run_form_is_this_roots_bot(tmp_path, shows):
 
 # ---- a stale bot.pid reads NOT running ---------------------------------------
 
+@pytest.mark.needs_host  # the process table: the fence runs no ps
 @pytest.mark.parametrize("shows", SHOWS)
 def test_a_bot_pid_naming_a_dead_pid_is_not_running(tmp_path, shows):
     agent = _agent()
@@ -239,6 +249,7 @@ def test_a_bot_pid_naming_a_dead_pid_is_not_running(tmp_path, shows):
     assert f"{root / 'bot.pid'} is stale: pid {bot.pid} is not running" in r.stderr
 
 
+@pytest.mark.needs_host  # the process table: the fence runs no ps
 def test_a_bot_pid_whose_pid_another_program_holds_now_is_not_running(tmp_path):
     """The bot died uncleanly and the system gave its pid to another program:
     the pid is alive, but its start time and command line are not the bot's."""
@@ -254,6 +265,7 @@ def test_a_bot_pid_whose_pid_another_program_holds_now_is_not_running(tmp_path):
         assert f"is stale: pid {other.pid} " in r.stderr
 
 
+@pytest.mark.needs_host  # the process table: the fence runs no ps
 def test_a_bot_pid_whose_pid_a_later_process_with_the_same_argv_holds_is_not_running(tmp_path):
     """The command line alone is not identity: a later process with the bot's
     very argv, started at another time, is not the process that wrote the file."""
@@ -267,6 +279,7 @@ def test_a_bot_pid_whose_pid_a_later_process_with_the_same_argv_holds_is_not_run
         assert f"is stale: pid {later.pid} is another process now" in r.stderr
 
 
+@pytest.mark.needs_host  # the process table: the fence runs no ps
 def test_a_bot_pid_copied_from_another_root_is_not_this_roots_bot(tmp_path):
     agent = _agent()
     root, copy = _root(tmp_path, "root"), _root(tmp_path, "copy")
@@ -279,6 +292,7 @@ def test_a_bot_pid_copied_from_another_root_is_not_this_roots_bot(tmp_path):
         assert "is another root's" in r.stderr
 
 
+@pytest.mark.needs_host  # the process table: the fence runs no ps
 def test_a_bot_pid_naming_a_live_process_that_is_no_sessionphone_bot_is_not_running(tmp_path):
     agent = _agent()
     root = _root(tmp_path)
@@ -299,6 +313,7 @@ def test_a_bot_pid_that_names_no_bots_pid_is_not_running(tmp_path, text):
     assert "names no bot's pid" in r.stderr
 
 
+@pytest.mark.needs_host  # the process table: the fence runs no ps
 def test_dc_bot_is_ignored_and_dc_live_says_so(tmp_path):
     """DC_BOT once named the argv text pgrep looked for. It is read no more:
     set, it changes nothing, and dc-live says so (never with --id)."""
@@ -324,6 +339,7 @@ def test_dc_live_asks_no_process_list_by_pattern():
 
 # ---- the bot's own writer, and dc-env's path ---------------------------------
 
+@pytest.mark.needs_host  # the process table: the fence runs no ps
 @pytest.mark.parametrize("shows", SHOWS)
 def test_the_bots_own_record_is_the_one_dc_live_reads(tmp_path, shows):
     """bridge/pidfile.py writes the four lines `_record` writes, so the cases
@@ -334,6 +350,7 @@ def test_the_bots_own_record_is_the_one_dc_live_reads(tmp_path, shows):
         assert pidfile.record(root, bot.pid) == _record(bot.pid, root)
 
 
+@pytest.mark.needs_host  # the process table: the fence runs no ps
 def test_a_bot_writes_its_pid_file_and_takes_it_back_at_a_clean_exit(tmp_path):
     """End to end with the real writer: a process with the foreground bot's argv
     writes its own bot.pid; dc-live sees it; at its clean exit it removes the file."""
@@ -391,6 +408,7 @@ def test_a_pid_file_that_cannot_be_written_is_one_line_and_no_error(tmp_path, ho
         assert list(f.parent.glob(".*.part")) == []     # no half-written file left
 
 
+@pytest.mark.needs_host  # the process table: the fence runs no ps
 def test_the_pid_file_is_written_whole_and_private(tmp_path):
     from sessionphone.bridge import pidfile
     f = tmp_path / "w" / "bot.pid"

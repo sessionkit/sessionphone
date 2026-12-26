@@ -1,0 +1,637 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Session view</title>
+<!--
+  Session view: a seat's session drawn the way Claude's Remote Control draws it.
+  A stepping stone, not the product.
+  One file, no network: it runs as a page beside events.json, or as a webxdc
+  whose updates carry {events, title, context_pct, live}.
+-->
+<style>
+  :root {
+    --bg: #fbfaf8; --surface: #f1efea; --text: #1f1e1c; --dim: #76736c;
+    --line: #e4e1da; --accent: #c2603c; --bubble: #efece5; --bubble-text: #1f1e1c;
+    --spoken: #8a6a1d; --ring: #3b6fd4;
+  }
+  :root[data-theme="seal"] {
+    --bg: #0d1117; --surface: #161b22; --text: #e6edf3; --dim: #8b949e;
+    --line: #30363d; --accent: #E8B90F; --bubble: #1c2128; --bubble-text: #e6edf3;
+    --spoken: #E8B90F; --ring: #E8B90F;
+  }
+  :root { color-scheme: light; }
+  :root[data-theme="seal"] { color-scheme: dark; }
+  main { scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--bg); color: var(--text);
+    font: 17px/1.55 -apple-system, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+    display: flex; flex-direction: column; -webkit-text-size-adjust: 100%;
+  }
+  button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+
+  /* No row of our own: the messenger's bar already names the app and closes it. The context
+     ring floats at the lower right, where the last answer's signs leave room: at the top it lay
+     over the ends of the user's lines. A tap opens the sheet over it. The corner has no height
+     and stands between the page and the foot, so a Working line lifts the ring. */
+  .corner { position: relative; flex: none; height: 0; z-index: 3; }
+  .ctx { position: absolute; width: 44px; height: 44px; border-radius: 22px;
+    bottom: 4px; right: calc(14px + env(safe-area-inset-right));
+    background: var(--bg); border: 1px solid var(--line); display: grid; place-items: center; }
+  .sheet { display: none; position: absolute; width: min(17rem, calc(100vw - 24px));
+    bottom: 56px; right: calc(14px + env(safe-area-inset-right));
+    background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; }
+  .sheet.on { display: block; }
+  .sheet h1 { margin: 0 0 4px; font-size: 15px; font-weight: 600;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sheet p { margin: 0 0 12px; font-size: 14px; color: var(--dim); }
+  .sheet button { width: 100%; height: 44px; font-size: 15px;
+    border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
+  .ring { width: 30px; height: 30px; position: relative; }
+  .ring svg { width: 30px; height: 30px; transform: rotate(-90deg); }
+  .ring span { position: absolute; inset: 0; display: grid; place-items: center;
+    font-size: 11px; font-weight: 600; }
+
+  main { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+  /* The end holds the ring: 4 under it, its own 44, 6 over it. After an answer its signs stand
+     there, at the left and 28 high: 12 under them puts them level with the ring. */
+  .stream { max-width: 46rem; margin: 0 auto; padding: calc(12px + env(safe-area-inset-top)) 20px 54px; }
+  .stream:has(> :last-child > div.acts) { padding-bottom: 12px; }
+  .stream > :last-child, .stream > :last-child > div.acts { margin-bottom: 0; }
+  /* The app draws the ring above the page: none here, and no room kept for it. */
+  .ring-above .ctx { display: none; }
+  .ring-above .stream { padding-bottom: 12px; }
+  .ring-above .sheet { position: fixed; bottom: auto; top: calc(8px + env(safe-area-inset-top)); } /* under that ring */
+
+  .prompt { display: flex; justify-content: flex-end; margin: 22px 0; }
+  .prompt div { max-width: 82%; background: var(--bubble); color: var(--bubble-text);
+    padding: 10px 16px; border-radius: 20px; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+  .reply { margin: 18px 0 4px; overflow-wrap: anywhere; }
+  .reply p { margin: 0 0 14px; }
+  .reply h2, .reply h3 { font-size: 17px; margin: 20px 0 8px; }
+  .reply ul, .reply ol { margin: 0 0 14px; padding-left: 26px; }
+  .reply li { margin: 6px 0; }
+  .reply code { font: 14px/1.4 ui-monospace, "SF Mono", Menlo, monospace;
+    background: var(--surface); padding: 1px 5px; border-radius: 5px; }
+  .reply pre { background: var(--surface); padding: 12px 14px; border-radius: 12px;
+    overflow-x: auto; margin: 0 0 14px; }
+  .reply pre code { background: none; padding: 0; }
+  /* A table too wide for the page scrolls in its own box. Its words break between words, never
+     inside one: the reply's own rule would squeeze a column to one letter. */
+  .reply .tbl { overflow-x: auto; margin: 0 0 14px; }
+  .reply table { border-collapse: collapse; overflow-wrap: normal; font-size: 16px; line-height: 1.4; }
+  .reply th, .reply td { padding: 8px 18px 8px 0; text-align: left; vertical-align: top;
+    border-bottom: 1px solid var(--line); }
+  .reply th { font-weight: 600; border-bottom-width: 2px; }
+  .reply th:last-child, .reply td:last-child { padding-right: 0; }
+  .reply tbody tr:last-child td { border-bottom: 0; }
+  .reply .r { text-align: right; } .reply .c { text-align: center; }
+  .acts { display: flex; gap: 18px; margin: 0 0 18px; color: var(--dim); }
+  .acts button { width: 28px; height: 28px; display: grid; place-items: center; }
+  .acts svg { width: 20px; height: 20px; }
+  .acts button.on { color: var(--accent); }
+
+  .steps { margin: 6px 0; color: var(--dim); }
+  .steps > button { display: flex; align-items: center; gap: 12px; padding: 8px 0; text-align: left; }
+  .steps > button svg { width: 22px; height: 22px; flex: none; }
+  .steps .chev { width: 14px; height: 14px; transition: transform .15s; }
+  .steps.open .chev { transform: rotate(90deg); }
+  .steps ol { display: none; list-style: none; margin: 0 0 8px 34px; padding: 0 0 0 14px;
+    border-left: 2px solid var(--line); font-size: 15px; }
+  .steps.open ol { display: block; }
+  .steps li { padding: 3px 0; }
+  .steps li::before { content: attr(data-mark); display: inline-block; width: 1.6em;
+    font: 13px ui-monospace, Menlo, monospace; opacity: .7; }
+
+  /* What the agent said aloud: ours, not Remote Control's. A quoted line. */
+  .spoken { display: flex; gap: 12px; margin: 10px 0; padding: 2px 0 2px 14px;
+    border-left: 3px solid var(--spoken); }
+  .spoken svg { width: 18px; height: 18px; flex: none; margin-top: 4px; color: var(--spoken); }
+  .spoken p { margin: 0; font-style: italic; flex: 1; }
+  .spoken .acts { margin: 0; }
+  .spoken time { display: block; font-style: normal; font-size: 12px; color: var(--dim); }
+
+  /* His words, heard on a call or typed in chat: a bubble like a prompt, marked. */
+  .prompt.heard div { border-top-right-radius: 6px; }
+  .prompt small { display: block; font-size: 12px; color: var(--dim); text-align: right; margin-top: 3px; }
+  .prompt.heard small::before { content: "\201C\201D  "; color: var(--spoken); font-weight: 700; }
+
+  /* His words while he is still speaking: the bot's live feed, never kept. */
+  .prompt.speaking div { opacity: .62; }
+  .prompt.speaking.said div { opacity: .85; }
+  .prompt.speaking small::after { content: " \2026"; }
+  .prompt.speaking.said small::after { content: ""; }
+
+  /* Where the next session of the same agent goes on: a hairline with its time in it. */
+  .start { display: flex; align-items: center; gap: 12px; margin: 30px 0 24px;
+    font-size: 13px; color: var(--dim); white-space: nowrap; }
+  .start::before, .start::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+  .stream > .start:first-child { margin-top: 10px; }
+  /* An update made for a newer page than this one. It keeps clear of the ring. */
+  .newer { max-width: 46rem; margin: 0 auto; padding: 4px 72px 20px 20px; font-size: 13px; color: var(--dim); }
+  .newer[hidden] { display: none; }
+  /* What is in the app and not drawn. */
+  .earlier { display: flex; align-items: center; gap: 8px; height: 44px; margin: 0 auto;
+    padding: 0 16px; font-size: 15px; color: var(--dim); }
+  .earlier svg { width: 14px; height: 14px; transform: rotate(-90deg); }
+  .earlier + .start { margin-top: 10px; }
+
+  .tasks { display: none; margin: 0 0 8px; border: 1px solid var(--line); border-radius: 14px;
+    padding: 8px 14px; font-size: 14px; color: var(--dim); }
+  .tasks.on { display: block; }
+  .tasks b { color: var(--text); font-weight: 600; }
+  .tasks li { list-style: none; padding: 2px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tasks ul { margin: 4px 0 0; padding: 0; }
+  .image { margin: 10px 0; display: flex; align-items: center; gap: 12px; padding: 10px 14px;
+    border: 1px dashed var(--line); border-radius: 14px; color: var(--dim); font-size: 15px; }
+  .image svg { width: 22px; height: 22px; flex: none; }
+  .image small { margin-left: auto; font-size: 12px; }
+  footer { max-width: 46rem; width: 100%; margin: 0 auto;
+    padding: 0 20px calc(4px + env(safe-area-inset-bottom)); }
+  .live { display: none; align-items: center; gap: 12px; padding: 6px 0 12px; color: var(--dim); }
+  .live.on { display: flex; }
+  .live b { color: var(--accent); font-weight: 500; }
+  .live > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .spark { width: 18px; height: 18px; color: var(--accent); animation: beat 1.2s ease-in-out infinite; }
+  @keyframes beat { 50% { opacity: .35; transform: scale(.9); } }
+  .box { display: flex; align-items: center; gap: 10px; height: 56px; padding: 0 10px;
+    border: 1px solid var(--line); border-radius: 28px; background: var(--bg); color: var(--dim); }
+  .box .round { width: 38px; height: 38px; border-radius: 50%; background: var(--surface);
+    display: grid; place-items: center; flex: none; }
+  .box .round svg { width: 20px; height: 20px; }
+  .box span { flex: 1; }
+  .stale { text-align: center; font-size: 12px; color: var(--dim); padding: 6px 0 10px; }
+  .stale:empty { display: none; }  /* in a chat it says nothing, and takes no room */
+  @media (prefers-reduced-motion: reduce) { .spark { animation: none; } .steps .chev { transition: none; } }
+</style>
+</head>
+<body>
+<main id="main"><div class="stream" id="stream"></div><p class="newer" id="newer" hidden>Update VoiceMode to see all of this session.</p></main>
+<div class="corner">
+<button class="ctx" id="ctx" aria-label="Context used, and settings" aria-expanded="false" aria-controls="sheet">
+  <span class="ring" id="ring">
+    <svg viewBox="0 0 36 36"><circle cx="18" cy="18" r="15" fill="none" stroke="var(--line)" stroke-width="3"/>
+      <circle id="arc" cx="18" cy="18" r="15" fill="none" stroke="var(--ring)" stroke-width="3" stroke-linecap="round" stroke-dasharray="0 95"/></svg>
+    <span id="pct"></span>
+  </span>
+</button>
+<div class="sheet" id="sheet">
+  <h1 id="title">Session</h1>
+  <p id="ctxText"></p>
+  <button id="theme"></button>
+</div>
+</div>
+<footer>
+  <div class="tasks" id="tasks"><b id="taskCount"></b><ul id="taskList"></ul></div>
+  <div class="live" id="live">
+    <svg class="spark" viewBox="0 0 24 24" fill="currentColor"><circle cx="6" cy="6" r="2.4"/><circle cx="14" cy="9" r="2.4"/><circle cx="8" cy="15" r="2.4"/><circle cx="17" cy="17" r="2.4"/></svg>
+    <span><b>Working&hellip;</b> &middot; <span id="liveText"></span></span>
+  </div>
+  <div class="box" aria-hidden="true">
+    <span class="round"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></span>
+    <span>Type / for commands</span>
+    <span class="round"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></span>
+    <span class="round"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg></span>
+  </div>
+  <div class="stale" id="stale"></div>
+</footer>
+
+<!-- webxdc.js is the messenger's, served at run time; it is not in the .xdc. Beside a plain page it is
+     missing, and the page then draws the preview file. -->
+<script src="webxdc.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const ICON = {
+  list: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1" fill="currentColor"/><circle cx="4.5" cy="12" r="1" fill="currentColor"/><circle cx="4.5" cy="18" r="1" fill="currentColor"/></svg>',
+  term: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 7l5 5-5 5M13 18h7"/></svg>',
+  chev: '<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>',
+  copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="4" y="4" width="11" height="11" rx="2.5"/><path d="M9 15v2.5A2.5 2.5 0 0 0 11.500 20h6A2.500 2.500 0 0 0 20 17.500v-6A2.500 2.500 0 0 0 17.500 9H15"/></svg>',
+  play: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M7 4.500v15l12-7.500z"/></svg>',
+  wave: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 10v4M8 6v12M12 9v6M16 4v16M20 10v4"/></svg>',
+};
+const MARK = { command: '>_', read: '\u25A4', edit: '\u270E', agent: '\u2731', tool: '\u2022' };
+
+const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const inline = s => esc(s)
+  .replace(/`([^`]+)`/g, '<code>$1</code>')
+  .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+  .replace(/(^|[\s(])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>');
+
+/* A table's row as its cells: the pipes at both ends are frames, and \| is a pipe in a cell. */
+const cells = row => {
+  const got = row.trim().replace(/^\|/, '').replace(/\|$/, '').split('|'), out = [];
+  for (let i = 0; i < got.length; i++) {
+    let c = got[i];
+    while (c.endsWith('\\') && i + 1 < got.length) c = c.slice(0, -1) + '|' + got[++i];
+    out.push(c.trim());
+  }
+  return out;
+};
+const RULE = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
+/* The side each column keeps, when `under` is the dash row of a table whose header is `head`. A
+   line that only holds a pipe is no table: the dash row must have as many cells as the header. */
+function sides(head, under) {
+  if (under === undefined || !head.includes('|') || !RULE.test(under)) return null;
+  const marks = cells(under);
+  if (marks.length !== cells(head).length) return null;
+  return marks.map(m => /^:-+:$/.test(m) ? ' class="c"' : /-:$/.test(m) ? ' class="r"' : '');
+}
+
+/* Markdown, the small part a reply uses: fences, headings, lists, tables, paragraphs. */
+function markdown(text) {
+  const out = []; let list = null, para = [], fence = null;
+  const lines = text.split('\n');
+  const tr = (tag, row, side) => '<tr>' + side.map((cls, n) =>
+    '<' + tag + cls + '>' + inline(row[n] || '') + '</' + tag + '>').join('') + '</tr>';
+  const flushPara = () => { if (para.length) { out.push('<p>' + inline(para.join(' ')) + '</p>'); para = []; } };
+  const flushList = () => { if (list) { out.push('</' + list + '>'); list = null; } };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (fence !== null) {
+      if (/^\s*```/.test(line)) { out.push('<pre><code>' + esc(fence.join('\n')) + '</code></pre>'); fence = null; }
+      else fence.push(line);
+      continue;
+    }
+    if (/^\s*```/.test(line)) { flushPara(); flushList(); fence = []; continue; }
+    const side = sides(line, lines[i + 1]);
+    if (side) {
+      flushPara(); flushList();
+      let body = '';
+      const head = tr('th', cells(line), side);
+      for (i += 2; i < lines.length && lines[i].trim() && lines[i].includes('|'); i++) body += tr('td', cells(lines[i]), side);
+      i--;
+      out.push('<div class="tbl"><table><thead>' + head + '</thead><tbody>' + body + '</tbody></table></div>');
+      continue;
+    }
+    const h = line.match(/^(#{1,4})\s+(.*)/);
+    const li = line.match(/^\s*([-*]|\d+\.)\s+(.*)/);
+    if (h) { flushPara(); flushList(); out.push('<h3>' + inline(h[2]) + '</h3>'); }
+    else if (li) {
+      flushPara();
+      const want = /\d/.test(li[1]) ? 'ol' : 'ul';
+      if (list !== want) { flushList(); out.push('<' + want + '>'); list = want; }
+      out.push('<li>' + inline(li[2]) + '</li>');
+    }
+    else if (!line.trim()) { flushPara(); flushList(); }
+    else if (list && /^\s{2,}\S/.test(line)) { out[out.length - 1] = out[out.length - 1].replace(/<\/li>$/, ' ' + inline(line.trim()) + '</li>'); }
+    else { flushList(); para.push(line.trim()); }
+  }
+  if (fence !== null) out.push('<pre><code>' + esc(fence.join('\n')) + '</code></pre>');
+  flushPara(); flushList();
+  return out.join('');
+}
+
+const clock = t => { const d = new Date(t); return isNaN(d) ? '' : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); };
+
+function node(e) {
+  const el = document.createElement('div');
+  if (e.type === 'prompt') {
+    el.className = 'prompt'; el.innerHTML = '<div>' + esc(e.text) + '</div>';
+  } else if (e.type === 'heard') {
+    el.className = 'prompt heard';
+    el.innerHTML = '<div>' + esc(e.text) + '<small>' + esc(e.where) + ' ' + clock(e.t) +
+      (e.unverified ? ' \u00B7 unverified' : '') + '</small></div>';
+  } else if (e.type === 'image') {
+    el.className = 'image';
+    el.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg>' +
+      '<span>Looked at ' + esc(e.name) + '</span><small>tap to load, when live</small>';
+  } else if (e.type === 'reply') {
+    el.innerHTML = '<div class="reply">' + markdown(e.text) + '</div>' +
+      '<div class="acts"><button data-act="copy" aria-label="Copy">' + ICON.copy + '</button>' +
+      '<button data-act="play" aria-label="Read aloud">' + ICON.play + '</button></div>';
+    el.dataset.text = e.text;
+  } else if (e.type === 'spoken') {
+    el.className = 'spoken';
+    el.innerHTML = ICON.wave + '<p>' + esc(e.text) + '<time>said ' + clock(e.t) + '</time></p>' +
+      '<span class="acts"><button data-act="play" aria-label="Play again">' + ICON.play + '</button></span>';
+    el.dataset.text = e.text;
+  } else if (e.type === 'steps') {
+    fillSteps(el, e.items);
+  }
+  return el;
+}
+
+/* 'Ran 3 commands, read 2 files', in the order the kinds first came. */
+const WORDS = {
+  command: ['ran a command', 'ran {} commands'], read: ['read a file', 'read {} files'],
+  edit: ['edited a file', 'edited {} files'], agent: ['started an agent', 'started {} agents'],
+  tool: ['used a tool', 'used {} tools'],
+};
+function summary(items) {
+  const order = [], count = {};
+  for (const it of items) {
+    const k = WORDS[it.kind] ? it.kind : 'tool';
+    if (!(k in count)) { order.push(k); count[k] = 0; }
+    count[k]++;
+  }
+  const text = order.map(k => count[k] === 1 ? WORDS[k][0] : WORDS[k][1].replace('{}', count[k])).join(', ');
+  return text.slice(0, 1).toUpperCase() + text.slice(1);
+}
+
+/* One group of steps: a single step is its own line; more fold under a summary.
+   Filling it again (a step came) keeps it open if it was. */
+function fillSteps(el, items) {
+  const open = el.classList.contains('open'), one = items.length === 1;
+  el.className = 'steps' + (open && !one ? ' open' : '');
+  el.innerHTML = '<button aria-expanded="' + (open && !one) + '">' + (one ? ICON.term : ICON.list) +
+    '<span>' + esc(one ? items[0].label : summary(items)) + '</span>' + (one ? '' : ICON.chev) + '</button>' +
+    (one ? '' : '<ol>' + items.map(i => '<li data-mark="' + (MARK[i.kind] || MARK.tool) + '">' + esc(i.label) + '</li>').join('') + '</ol>');
+}
+
+/* The model. Kept: flat events, appended in the order they came. Live: the
+   working line and the context ring, never kept; a live line nobody refreshes
+   goes out by itself. */
+const S = { title: 'Session', seq: 0, live: null, pct: null, tasks: [], liveAt: 0 };
+let group = null;   // the steps group at the end of the stream, still growing
+
+function add(e, to = $('stream')) {
+  if (e.type === 'step') {
+    if (!group) { group = { el: document.createElement('div'), items: [] }; to.appendChild(group.el); }
+    group.items.push({ kind: e.kind, label: e.label });
+    fillSteps(group.el, group.items);
+  } else {
+    group = null;
+    to.appendChild(node(e));
+  }
+}
+
+/* The sessions of one agent, one after the other in one app. A {"type": "session", "at": TIME} event
+   begins the next. All are kept here; the page draws the last SHOWN, and "Earlier" draws SHOWN more.
+   A session that said nothing leaves no line: the next one takes its place. */
+const SHOWN = 3;
+const H = { all: [], from: 0, ready: false };
+const day = d => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+function when(t) {
+  const d = new Date(t), days = Math.round((day(new Date()) - day(d)) / 864e5);
+  if (isNaN(d)) return '';
+  return days === 0 ? clock(t) : days === 1 ? 'yesterday ' + clock(t)
+    : d.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' }) + ' ' + clock(t);
+}
+function startLine(s) {
+  const el = document.createElement('div');
+  el.className = 'start'; el.setAttribute('role', 'separator');
+  el.innerHTML = '<span>' + (H.all[0] === s || s.moved ? 'Started ' : 'Started again ') + esc(when(s.at)) + '</span>';
+  return s.line = el;
+}
+function drawSessions(from, to) {
+  const f = document.createDocumentFragment();
+  for (const s of H.all.slice(from, to)) {
+    group = null;
+    if (s.at) f.appendChild(startLine(s));
+    for (const e of s.events) try { add(e, f); } catch (x) {}     // one bad event must not blank the rest
+  }
+  return f;
+}
+function earlier() {
+  const old = document.querySelector('.earlier');
+  if (old) old.remove();
+  if (!H.from) return;
+  const b = document.createElement('button');
+  b.className = 'earlier';
+  b.innerHTML = ICON.chev + '<span>Earlier</span>';
+  b.setAttribute('aria-label', 'Show earlier sessions');
+  b.addEventListener('click', () => {
+    const main = $('main'), below = main.scrollHeight - main.scrollTop, growing = group;
+    const to = H.from;
+    H.from = Math.max(0, to - SHOWN);
+    b.remove();
+    $('stream').prepend(drawSessions(H.from, to));
+    group = growing;                                   // the last group of steps may still grow
+    earlier();
+    main.scrollTop = main.scrollHeight - below;        // what is being read stays where it is
+  });
+  $('stream').prepend(b);
+}
+/* One event into the model, and on the page when the page is drawn. */
+function take(e) {
+  let s = H.all[H.all.length - 1];
+  if (e.type === 'session') {
+    if (s && !s.events.length) { if (s.line) s.line.remove(); H.all.pop(); }
+    H.all.push(s = { at: e.at, moved: e.moved === true, events: [] });   // moved: it came here from another app
+    group = null;
+    if (H.ready) $('stream').appendChild(startLine(s));
+    return;
+  }
+  if (!s) H.all.push(s = { at: null, events: [] });
+  s.events.push(e);
+  if (H.ready) add(e);
+}
+/* Many updates are coming in one go (the app was opened, or was long away): nothing is drawn until
+   the last of them is in. Drawing each as it comes takes seconds for some thousands. Someone who has
+   gone up the page keeps his place: then each is drawn as it comes, under what he reads. */
+function hold() {
+  const main = $('main');
+  if (!H.ready || main.scrollHeight - main.scrollTop - main.clientHeight >= 80) return;
+  H.ready = false;
+  $('stream').textContent = ''; group = null;
+  for (const s of H.all) s.line = null;
+}
+/* Every kept update is in: draw the last few, at their end. */
+function ready() {
+  if (H.ready) return;
+  H.from = Math.max(0, H.all.length - SHOWN);
+  $('stream').appendChild(drawSessions(H.from));
+  H.ready = true;
+  earlier();
+  if (W.el) $('stream').appendChild(W.el);
+  $('main').scrollTop = $('main').scrollHeight;
+}
+
+function paint() {
+  $('title').textContent = S.title || 'Session';
+  $('pct').textContent = S.pct == null ? '' : S.pct;
+  $('ctxText').textContent = S.pct == null ? 'Context: not known yet' : 'Context: ' + S.pct + '% used';
+  $('arc').setAttribute('stroke-dasharray', (S.pct == null ? 0 : Math.min(S.pct, 100) * 0.942) + ' 95');
+  $('live').classList.toggle('on', !!S.live);
+  $('liveText').textContent = S.live || '';
+  $('tasks').classList.toggle('on', S.tasks.length > 0);
+  $('taskCount').textContent = S.tasks.length + (S.tasks.length === 1 ? ' task running' : ' tasks running');
+  $('taskList').innerHTML = S.tasks.map(t => '<li>\u25CC ' + esc(t.label) + '</li>').join('');
+}
+
+function append(events) {
+  const main = $('main');
+  const atEnd = main.scrollHeight - main.scrollTop - main.clientHeight < 80;
+  for (const e of events) {
+    if (W.el && W.final && (e.type === 'heard' || e.type === 'prompt')) dropWords();   // the kept line is here
+    take(e);
+  }
+  if (W.el) $('stream').appendChild(W.el);     // his live words stay last
+  if (atEnd) main.scrollTop = main.scrollHeight;
+}
+
+/* His words as he speaks, from the bot's feed of the heard log (realtime only):
+   {"partial": CHUNK} appends, {"final": TEXT} replaces the line. The kept
+   heard event takes its place when it lands; a line that was for another
+   seat never lands here, so it goes by itself. */
+const W = { el: null, text: '', final: false, at: 0 };
+function dropWords() { if (W.el) W.el.remove(); W.el = null; W.text = ''; W.final = false; }
+function takeWords(p) {
+  if (typeof p.partial === 'string') {
+    if (W.final) dropWords();
+    W.text = (W.text ? W.text + ' ' : '') + p.partial;
+  } else if (typeof p.final === 'string') {
+    W.text = p.final; W.final = true;
+  } else return false;
+  W.at = Date.now();
+  const main = $('main');
+  const atEnd = main.scrollHeight - main.scrollTop - main.clientHeight < 80;
+  if (!W.el) { W.el = document.createElement('div'); group = null; }
+  W.el.className = 'prompt heard speaking' + (W.final ? ' said' : '');
+  W.el.innerHTML = '<div>' + esc(W.text.slice(-1200)) + '<small>' + (W.final ? 'heard' : 'speaking') + '</small></div>';
+  $('stream').appendChild(W.el);
+  if (atEnd) main.scrollTop = main.scrollHeight;
+  return true;
+}
+setInterval(() => { if (W.el && Date.now() - W.at > (W.final ? 15000 : 10000)) dropWords(); }, 2000);
+
+/* The page grows shorter: a keyboard comes up under it, or the Working line. If its end was in
+   sight, it stays in sight. Worked out from the height it had, since by now it has the new one. */
+let mainHeight = 0;
+new ResizeObserver(() => {
+  const main = $('main');
+  if (main.scrollHeight - main.scrollTop - mainHeight < 80) main.scrollTop = main.scrollHeight;
+  mainHeight = main.clientHeight;
+}).observe($('main'));
+
+/* A kept update: events-state, in seq order. One already drawn is dropped. The app brings this page,
+   so an app he has not updated may meet a newer agent: what the page knows it draws, and says the rest. */
+const V = 1;
+function takeKept(p) {
+  if (!p || p.kind !== 'events-state' || !(p.seq > S.seq)) return;
+  if (p.v > V) $('newer').hidden = false;
+  S.seq = p.seq;
+  if (p.title) S.title = p.title;
+  if ((p.events || []).some(e => e.type === 'session')) { S.live = null; S.pct = null; dropWords(); }   // the last one's
+  if (p.context_pct != null) S.pct = p.context_pct;   /* the ring is not empty on a first open */
+  append(p.events || []);
+  paint();
+}
+
+/* A live state, by the realtime channel only. */
+function takeLive(p) {
+  if (!p) return;
+  if (p.kind !== 'live-state') { takeWords(p); return; }
+  S.live = p.live || null;
+  if (p.context_pct != null) S.pct = p.context_pct;
+  S.liveAt = Date.now();
+  paint();
+}
+setInterval(() => { if (S.live && Date.now() - S.liveAt > 25000) { S.live = null; paint(); } }, 5000);
+
+$('stream').addEventListener('click', ev => {
+  const fold = ev.target.closest('.steps > button');
+  if (fold) {
+    const open = fold.parentElement.classList.toggle('open');
+    fold.setAttribute('aria-expanded', open);
+    return;
+  }
+  const act = ev.target.closest('.acts button');
+  if (!act) return;
+  const text = act.closest('[data-text]').dataset.text;
+  if (act.dataset.act === 'copy') {
+    (navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject()).catch(() => {});
+    act.classList.add('on'); setTimeout(() => act.classList.remove('on'), 900);
+  } else if (window.speechSynthesis) {
+    const speaking = act.classList.contains('on');
+    speechSynthesis.cancel();
+    document.querySelectorAll('.acts button.on').forEach(b => b.classList.remove('on'));
+    if (!speaking) {
+      const u = new SpeechSynthesisUtterance(text.replace(/[*`#]/g, ''));
+      // A read-aloud that is cut off ends with `error`, never `end` (iOS 27.3: the app ends one at
+      // the back of the tabs and at a call). Either puts the button out, unless he started it again.
+      u.onend = u.onerror = () => { if (act.reading === u) act.classList.remove('on'); };
+      act.reading = u; act.classList.add('on'); speechSynthesis.speak(u);
+    }
+  }
+});
+
+/* The sheet's one button names the look a tap would give. */
+const setLook = look => {
+  document.documentElement.dataset.theme = look;
+  $('theme').textContent = look === 'seal' ? 'Switch to light' : 'Switch to dark';
+};
+$('theme').addEventListener('click', () => {
+  const next = document.documentElement.dataset.theme === 'seal' ? '' : 'seal';
+  setLook(next);
+  try { localStorage.setItem('look', next); } catch (e) {}
+});
+/* No pick yet: follow the phone's light or dark mode. */
+(function () {
+  let look = null;
+  try { look = localStorage.getItem('look'); } catch (e) {}
+  if (look === null) {
+    const dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    look = dark ? 'seal' : '';
+  }
+  setLook(look);
+})();
+const sheet = on => { $('sheet').classList.toggle('on', on); $('ctx').setAttribute('aria-expanded', on); };
+$('ctx').addEventListener('click', e => { e.stopPropagation(); sheet(!$('sheet').classList.contains('on')); });
+$('sheet').addEventListener('click', e => e.stopPropagation());
+document.addEventListener('click', () => sheet(false));
+document.addEventListener('keydown', e => { if (e.key === 'Escape') sheet(false); });
+/* VoiceMode's own app may draw the ring above the page: then it says so, and this
+   one goes. Its ring opens the sheet here; `turn`: a second tap shuts it, as here.
+   Any other app says nothing. A page at its end stays there. */
+window.__ringMoved = () => {
+  const m = $('main'), end = m.scrollHeight - m.scrollTop - m.clientHeight < 80;
+  document.documentElement.classList.toggle('ring-above', window.__ringAbove === true);
+  if (end) m.scrollTop = m.scrollHeight;
+};
+window.__openContext = turn => sheet(!(turn && $('sheet').classList.contains('on')));
+window.__ringMoved();
+
+/* In a chat: kept updates, then the realtime channel for the live state.
+   Beside a plain page (a preview): events.json, drawn whole when it changes, with a line that says so.
+   In a chat there is no such line, and no drawn message box: people tapped it, and it does nothing.
+   The app's own box, or its row of tabs, stands under the page. */
+if (window.webxdc) {
+  document.querySelector('.box').remove();
+  /* The updates that were there are in when the promise resolves, and the newest one seen is the last
+     there is: on the iPhone the promise can resolve before any has come. BULK or more behind: hold. */
+  const BULK = 20;
+  let asked = false, behind = 0;
+  const settle = () => { if (asked && behind <= 0) ready(); };
+  const all = window.webxdc.setUpdateListener(u => {
+    behind = (u.max_serial || 0) - (u.serial || 0);
+    if (behind >= BULK) hold();
+    takeKept(u.payload);
+    settle();
+  }, 0);
+  const then = () => { asked = true; settle(); };
+  Promise.resolve(all).then(then, then);
+  try {
+    const rt = window.webxdc.joinRealtimeChannel();
+    rt.setListener(b => { try { takeLive(JSON.parse(new TextDecoder().decode(b))); } catch (e) {} });
+  } catch (e) {}
+} else {
+  let last = '';
+  const poll = async () => {
+    try {
+      const r = await fetch('events.json?' + Date.now(), { cache: 'no-store' });
+      const text = await r.text();
+      if (text !== last) {
+        last = text;
+        const data = JSON.parse(text);
+        $('stream').textContent = ''; group = null; H.all = []; H.ready = false;
+        Object.assign(S, { title: data.title || 'Session', live: data.live || null, tasks: data.tasks || [],
+                           pct: data.context_pct == null ? null : data.context_pct, liveAt: Date.now() + 1e12 });
+        append(data.events || []);
+        ready();
+        paint();
+        $('stale').textContent = 'A preview, read ' + data.made + ' from events.json.';
+      }
+    } catch (e) { $('stale').textContent = 'No events.json beside this page yet.'; }
+    setTimeout(poll, 2000);
+  };
+  poll();
+}
+paint();
+</script>
+</body>
+</html>

@@ -27,6 +27,10 @@ server the bot will hear you through, and when it does not answer, says what
 to install. "Status" at the end of this page says what works and what does
 not.
 
+At its start the bot sees that its account's status line starts with "Agent on
+VoiceMode", and the VoiceMode app shows the contact as an agent by those words.
+A status line of your own (`setup --status`) stays, under them.
+
 **Where Delta text lands.** The bot mails each Delta message, and each call
 turn, to its agent's box, named after the agent: box `claude`, unless
 `DC_AGENT` names another agent or the session running install was started as
@@ -82,7 +86,8 @@ macOS 14 or later, read from `uv.lock`.
   because that bot never loads it. A bot with calls on that finds the pack
   missing still comes online for chat. It refuses each call in plain words
   that say how to fetch the pack, including when the pack is removed while
-  the bot is running.
+  the bot is running. The launchd job starts it through `sessionphone bot
+  run`, which lets it start; a `bot run` typed in a shell still refuses.
 - **From a checkout:** `make install` runs `uv tool install -e '.[media]'`,
   so it includes the pack. Re-installing that tool without `[media]` would
   remove the pack from under a bot that runs from it. `uv sync` and
@@ -98,10 +103,22 @@ macOS 14 or later, read from `uv.lock`.
 - [ ] WSL
 - [ ] Windows
 
-On Linux the bot runs in the foreground: `sessionphone bot run`. The verbs
-that drive its launchd job (`bot install`, `bot uninstall` and `bot status`)
-are macOS only. Without launchd each refuses (exit 2) in one line that says
-so and points at `sessionphone bot run`, and install writes nothing.
+On Linux `bot install`, `bot uninstall` and `bot status` drive a systemd unit
+of the user's own, `~/.config/systemd/user/dev.sessionkit.phone.bot.<agent>.service`,
+where a Mac has a launchd job. It needs no root. What this README says of the
+launchd job and its plist holds for the unit too, with these differences:
+
+- The bot starts at your first login, one by ssh included, and runs while you
+  are logged in. To have it run from the moment the computer starts:
+  `loginctl enable-linger`.
+- What systemd catches of the bot's output is in `bot.systemd.log`, beside
+  `bot.log`. `journalctl --user -u dev.sessionkit.phone.bot.<agent>` says
+  when systemd started and stopped it.
+- A bot that ends is started again after 5 seconds.
+
+With neither launchd nor systemd (most containers) each of the three refuses
+(exit 2) in one line that says so and points at `sessionphone bot run`, the
+bot in the foreground, and install writes nothing.
 
 What sessionphone depends on, what needs each one, and how to upgrade it:
 [dependencies][dependencies].
@@ -257,6 +274,7 @@ rule, a page rule):
 | `X-Delta-Chat-Sender` | the address the sender's message carries, **as a label for people**. It is not the sender's key, and it is not an identity: the display name is only a claim, and so is the address. Use `X-Delta-Chat-Channel` to know who it is | M1-M3. A tap has no sender |
 | `X-Delta-Chat-Channel` | the channel NAME the chat is listed as in `channels.txt`. For an address line it is set only while the chat's contact holds the key pinned on that line; `chat:N` lines are by chat id | M1-M4, only when the chat is listed |
 | `Medium: voice`, `X-Call-Preview` | as before | call mails |
+| `Ears-Kind`, `Ears-Source`, `Ears-Start`, `Ears-End`, `Ears-Rule`, `Ears-Said`, `Ears-Said-Asked`, `Ears-Said-Id` | a call's turn, when the bot's environment has sessionvoice's ears; the times and what the line says of each seat, for sessionmail's pager linger. `Ears-Start` and `Ears-End` only while a guest is on the call: with nobody else there every turn is for the seat that holds it, and wakes it | call turns |
 | `X-Delta-Chat-Alert` | the alert's name: `channels-<reason>`, `owner-unpinned`, else `bot` | the bot's own alerts only. An alert carries no `X-Delta-Chat-Kind`; chat and call mail never carry this |
 
 **`X-Delta-Chat-Kind` is a contract with sessionmail's pager** (SM-1047):
@@ -466,7 +484,11 @@ mailed to the agent, not when the bot starts and not when one arrives live.
 **An account an older setup made turns the setting off on its first start.**
 Older versions of `setup` turned the `bot` setting on. The bot now turns it
 off when it starts, before it connects, and says so in `bot.log` in a line
-that starts `NOTICE: turned the account's bot flag OFF`. From then on:
+that starts `NOTICE: turned the account's bot flag OFF`. `sessionphone setup`
+and `sessionphone link` turn it off too, before they go online, and say so on
+stderr in a line that starts the same way, `NOTICE: turned the account's bot
+flag OFF`. Whichever runs first says it; the bot then writes no line in
+`bot.log`, since it finds the flag off. From then on:
 
 - a new stranger's first message is held as a contact request;
 - strangers and groups the account already accepted stay accepted, and
@@ -717,7 +739,7 @@ The bot gives the same advice at every start, on the `agent box:` line of
 installed it.
 
 - `session start <agent>` needs an agent file, `~/.session/agents/<agent>.md`.
-  The line adds *(no agent file "<agent>" yet: see the README)* when
+  The line adds `(no agent file "<agent>" yet: see the README)` when
   `session start --list-agents` does not list it. Session Kit's setup writes
   that file.
 - **`bot install --hear-here`** lets the session running install hear the
@@ -966,6 +988,26 @@ wrote into its outbox by hand, this contract replaces it: watch
 `DC_XDC_IN` for taps, and send with the `dc-*` tools to named channels.
 Retire the old job once its replacement runs.
 
+### Finding a saved app's message id: `dc-xdc-find`
+
+`dc-xdc-update` needs the id of the app message. The bot saves a webxdc it
+receives as `<save_dir>/chat-<chat id>/<msg id>-<name>.xdc`, and
+`dc-xdc-find` reads that id back from the file's sha256. The two go together:
+find the id, then push to it.
+
+```text
+dc-xdc-find CHAT_ID REF
+```
+
+- `REF` is a path to a file (its sha256 is computed), else a 64-hex-digit
+  sha256, in either case.
+- It prints the **highest** msg id in that chat's folder whose file has that
+  hash, one line, exit 0. It reads only `chat-<chat id>/`: never
+  `untrusted/`, never another chat, and only names of the form `<digits>-*.xdc`.
+- Nothing matches, or the folder is missing: exit 3, nothing on stdout, and
+  one stderr line naming the folder and how many `.xdc` files it looked at.
+  A bad `CHAT_ID` or `REF` is a usage line and exit 1.
+
 ### Realtime data into an app: `dc-xdc-realtime`
 
 A status update (`dc-xdc-update`) is a real message: it is stored, and the
@@ -975,9 +1017,15 @@ closed, or before a peer has connected, is lost without a word: neither the
 send nor any event reports a miss.
 
 ```text
-dc-xdc-realtime [--profile public] MSG_ID PAYLOAD_JSON
+dc-xdc-realtime [--profile public] MSG_ID PAYLOAD_JSON|-
 dc-xdc-realtime [--profile public] --advertise MSG_ID
 ```
+
+PAYLOAD_JSON of exactly `-` reads the payload from stdin, and so does
+`dc-xdc-update MSG_ID - [INFO...]`. Prefer it for anything private: an argument
+can be read by every account on the host while the process lives, stdin cannot.
+In both forms the tool's python reads the payload on stdin, never as an
+argument. A payload that is not JSON queues nothing; an empty stdin is not JSON.
 
 - The job is `{"webxdc_realtime": MSG_ID, "payload": ANY_JSON}`, or
   `{"webxdc_realtime_advertise": MSG_ID}`. Both are gated on the chat the
@@ -1040,7 +1088,8 @@ dc-xdc-realtime [--profile public] --feed MSG_ID --stop   # stop it
 ```
 
 The job is `{"webxdc_realtime_feed": MSG_ID, "feed": "heard"}`, or
-`{"webxdc_realtime_feed": MSG_ID, "stop": true}`. Each new line of the heard
+`{"webxdc_realtime_feed": MSG_ID, "stop": true}`. A Session View adds
+`"view": PATH`, the lock it holds. Each new line of the heard
 log (`heard_<day>.jsonl`, in `$EARS_HEARD_DIR`, else
 `$VOICEMODE_BASE_DIR/logs/conversations`, else
 `~/.voicemode/logs/conversations`) becomes one realtime payload:
@@ -1051,8 +1100,9 @@ log (`heard_<day>.jsonl`, in `$EARS_HEARD_DIR`, else
 | F2 | `kind: turn`, `source: mic`, with a real word | `{"final": TEXT}`: replaces the live line |
 | F3 | `kind: saying` by this agent (`DC_AGENT`) | `{"lines": [{"who": "agent", "name": DC_AGENT_NAME, "text": TEXT}]}` |
 
-Call lines (`source: call`), other agents' sayings and noise turns are not
-fed. Text is one line, at most 4000 characters. That cut is display only: no
+A call's lines (`source: call`) are fed as the mic's are, but only this bot's
+own live call: another bot's call, other agents' sayings and noise turns are
+not fed. Text is one line, at most 4000 characters. That cut is display only: no
 agent reads this feed, and the heard log it reads keeps every word.
 
 - **Two consents.** The msg's chat must pass the channels list, as every
@@ -1061,6 +1111,59 @@ agent reads this feed, and the heard log it reads keeps every word.
   word the mic hears, the room included, and realtime data reaches every
   member's open app: **list only your own 1:1 chat.** `DC_HEARD_CHATS` is a
   different consent: it lets a call write the heard log.
+- **A Session View binds itself.** `sessionphone app view --follow` binds the
+  app it made and stops the feed when it ends. When the bot refuses, its
+  `follower.log` says why (`live words not confirmed: ...`) and the view goes on:
+  the owner's words then show only once the agent has read them. A view that
+  is killed, or lost to a power cut, cannot stop its feed: the bot ends it once
+  the view has been gone for `DC_XDC_FEED_VIEW_GONE_S` (default 120 s), and does
+  not resume it at a start. A slow or sleeping view keeps its feed. The view
+  holds a lock, `view.lock` in its state folder, that says it still runs. A feed
+  you bind by hand never ends this way.
+- **A Session View waits for a slow bot.** When the bot gives no answer to an
+  update in time, or was too busy to take it, the view sends the same one again
+  after 4 s, then 8, 16, and once a minute at most, and `follower.log` says so.
+  Only a refusal ends the view. When the session ends, the view waits 4 s for
+  the bot and leaves its last update in the outbox.
+- **A Session View says what the agent is doing.** Each update carries
+  `doing`, for the line an app shows under the agent's name: `working`, with
+  the title of the ask it holds, `ready` when its turn is over, or `ended`, and
+  the hour it was so. The first two come from the session's log, and a long test
+  run is still work. The title is the one [atomnote](https://atomnote.ai)'s
+  worktag puts on the tmux pane; without it there is none. A title may name
+  private work: like the rest of the view it goes to the owner's own chat alone,
+  through the same scrubber. A turn that ends without a word, and the session's
+  end, send one update with no events and no `context_pct`.
+- **The bot notes which Session View you opened.** When you open one (an app
+  named `Session View`, alone or with `: ...` after it) in a listed chat of
+  two, it writes the message id and the time to `xdc-open.json` beside its
+  channels list, with or without a session running.
+- **One Session View a seat.** With `--carry DIR --name Pat` the next
+  session of a seat writes on in the app the last one sent: the same
+  message, its seq going on (the clock's second, or one more than the
+  last), and one `{"type": "session"}` event where the new session
+  begins. DIR is the seat's own folder for one channel. It holds
+  `carry.json`, which also counts the updates in each app, and the
+  view's lock, and one session holds it
+  at a time: a second session at the same time sends an app of its
+  own, as without `--carry`. A new app is sent when there is none, when
+  the channel's key or the page has changed, when the app holds 5,000
+  updates, when the bot refuses a session's first update, and with
+  `--new`. When the owner deletes the app on his phone nobody is told:
+  `--new` is the way back, or opening another Session View of the chat.
+- **The seat feeds the Session View he has open.** The view reads
+  `xdc-open.json`, beside the channels file: the app the owner opened last
+  in each chat. With `--carry`, when that is another app than the one it
+  writes to, and the bot heard of the opening after the seat last sent a new
+  one, the view moves there, his live words with it, and sends again what
+  that app has not had of this session: the live state first, then one update
+  every 2 seconds. The session's events are kept for that in `sent.jsonl`
+  (0600) in its state folder. It does not move to an app that holds 5,000
+  updates, nor to one a second session sent for itself. When the app
+  refuses the first update, the view goes back to the one it had, and
+  `follower.log` says why. A second session's app is kept free only until the
+  seat sends its next new one: opened after that, both write in it. Without `--carry`, or beside a session that
+  holds the seat, a view never moves.
 - **At most `DC_XDC_FEEDS_MAX` feeds** at once (default 2), one per msg.
   Binding a msg already bound acks `already feeding`; stopping one that is not
   acks `not feeding`.
@@ -1070,8 +1173,9 @@ agent reads this feed, and the heard log it reads keeps every word.
   heard log: nothing is replayed, and a trail opened mid-conversation starts
   empty.
 - **It ends by itself** when the app msg is deleted (`WebxdcInstanceDeleted`),
-  after 3 failed sends in a row, or when the msg is gone, or no longer
-  allowed, at start. The bot log says `XDC FEED msg N: ... feed stopped`.
+  after 3 failed sends in a row, when the Session View that bound it is gone,
+  or when the msg is gone, or no longer allowed, at start. The bot log says
+  `XDC FEED msg N: ... feed stopped`.
 - **The pace.** Partials are chunks: those still waiting are joined in order
   into one `{"partial"}`, and a `{"final"}` drops the partials before it,
   because it replaces them. Each feed sends at most 10 payloads a second and
@@ -1169,6 +1273,14 @@ message send DC_MAILTO -s SUBJECT -f - --raw --no-shorten --json \
   not JSON, or has no `true`/`false` `audioEnabled`, is logged and not
   mailed. Both lines thread on the call root, like a turn. The bridge says
   nothing aloud: what the caller hears, if anything, is the seat's to say.
+- **A caller whose sound stops is told of, once a gap.** Ten seconds with no
+  packet from the caller, on a call that is still connected, is ONE line,
+  `NO SOUND from <caller> since <time>`: the microphone went away (AirPods
+  taken out), another app took it, or the line is bad. A caller who is only
+  quiet still sends packets, and one who muted has said so: neither brings
+  the line. Two seconds of sound after it is ONE line, `SOUND BACK from
+  <caller>`, with how long it was gone. The call goes on, and the bridge says
+  nothing aloud. The public demo mails neither.
 - **A call mail that fails is kept and retried**, all but a preview (see
   the undelivered spool above). sessionmail has no duplicate check, so the
   spool reads the box for the mail's id before each retry, and never sends
@@ -1257,7 +1369,7 @@ The exit codes of a gated send:
 |---|---|
 | 0 | sent; the bot's ack says so |
 | 3 | refused (not listed, no list), or no bot took the job; nothing was sent |
-| 4 | **NOT CONFIRMED**: the bot took the job and wrote no ack, so it may not have gone (look in `bot.log`) |
+| 4 | **NOT CONFIRMED**: the bot took the job and wrote no ack, or is still at work on it, so it may or may not have gone (look in `bot.log`) |
 
 Exit 4 is also what a bot older than the allow-list shows, since it writes no
 verdict. No refused send exits 0.
@@ -1298,8 +1410,12 @@ NAME not on it, or a number no entry could pass. That check can only refuse.
 The bot's own gate decides the rest, so **every gated send waits for the bot's
 answer, even under `DC_TAKEN_WAIT=0`**. That is a change: under
 `DC_TAKEN_WAIT=0` a gated send now blocks up to 10 s, and with no bot it ends
-`NOT TAKEN`, exit 3, with the job left in the outbox (remove it before you
-resend; the message says so). Before, it said `queued` and exited 0.
+`NOT TAKEN`, exit 3, with the job withdrawn from the outbox, so it is never
+sent later. Before, it said `queued` and exited 0. A bot that is still at
+work on the job is waited for up to `DC_WORK_WAIT` seconds more (60), then
+`NOT CONFIRMED`, exit 4. Only beside a running bot too old to lock its jobs
+is the job left in the outbox (remove it before you resend; the message says
+so).
 `DC_TAKEN_WAIT=0` still applies to `dc-hangup` and `dc-answer` by chat
 *number*, which send no words and need no list. With no list, those two take
 only a number: a NAME cannot resolve, so it is refused.
@@ -1349,6 +1465,14 @@ sends none for a contact request it never accepted; not measured live). The
 bot's log line for each rejection names the profile and the list it read. The
 private profile's inbound is unchanged.
 Nothing the stranger sent is written to `bot.log`.
+
+**The demo profile lets anyone in, and has no agent.** A bot run with
+`DC_PROFILE=demo` accepts every 1:1 chat and answers any caller, for a demo
+contact. It answers a message with one fixed text and a call with a greeting
+and an echo of what it heard, for three minutes. It mails nothing to an agent
+and reads no outbox, and it refuses to start on a root that holds a
+`callers.txt` or a `channels.txt`: see "The demo profile" in
+`docs/settings.md`.
 
 **The honest limit.** The agents run as the owner's user, so code that does
 can edit `channels.txt`, or stop the bot and open the account directly (the
@@ -2027,7 +2151,7 @@ refused, and nothing is sent or spoken. `bot.log` says
 one is still live, the older one is the live call again: `dc-live` and
 `dc-say --call` both name it, and `bot.log` says
 `msg <new> closed while msg <old> is still live`. A connected call with no audio from the
-caller for 5 minutes (`LIVE_SILENT_S` in `bridge/calls.py`) no longer counts
+caller for 5 minutes (`LIVE_SILENT_S` in `bridge/livecall.py`) no longer counts
 as live, and `bot.log` says `not live (still open)`. It is not hung up for
 that: `dc-hangup` still ends it. A call whose connection dies (it fails or
 closes with no hang-up from the caller) is ended in the core once, so the
@@ -2199,6 +2323,32 @@ ffmpeg -i <your file> -map_metadata -1 -map_chapters -1 -ac 1 -ar 48000 \
 Put it in the bot's root, or point `DC_WAIT_MUSIC` at it and run
 `sessionphone bot install` again. The bot decodes it once and reads it again
 when the file changes.
+
+**No agent running.** Each incoming call asks sessionmail whether anybody
+hears the agent's box. When it says plainly that nobody does, the caller hears
+one sentence and the bot hangs up. The owner hears *"Your agent isn't running.
+Start it on your Mac, then call again."*; anyone else hears *"NAME isn't here
+right now."* The agent finds a `MISSED` mail when it is back. A seat whose last
+session wrote within two minutes is changing over, and its call goes on; so
+does a call on which the question has no clear answer. A window that waits at
+Claude's sign-in or folder question counts as nobody. A session that runs but
+is signed out counts as an agent. `DC_NOBODY_LINE=off` answers every call as
+if the agent were there.
+
+A written message is mailed to the box all the same, and its sender reads one
+sentence in the chat: *"Your agent isn't running. Start it on your Mac, then
+write again."*, or *"NAME isn't here right now. Please write again later."* (A
+new session is told only of mail that comes after it starts.) Once: the next
+only when an agent has been there and gone again. Never in a group, and never
+to another bot.
+
+**An agent at a question.** At a question in its own window, such as Claude's
+"Do you want to proceed?", an agent hears nothing until somebody presses there.
+A call asks for that with `session list`, every 3 seconds for a minute after
+each line and every 10 seconds after that, and says it once a question: *"I'm
+waiting for your answer in my window, on your Mac."* to the owner, *"I have to
+wait for something here. It may take a while."* to anyone else. When the
+caller speaks again it is said again. `DC_NOBODY_LINE=off` turns this off too.
 
 ### A missed call
 
@@ -2682,6 +2832,7 @@ above): without one it exits 2 before any of this.
   BRIDGE MAIL SENT on try <n> (first failed <time>, last sent=<sent>): <file> <id>
   BRIDGE MAIL ALREADY THERE on try <n>: <id> is in <box>'s box; not sent again: <file>
   ```
+
 - **The caller is told.** On a live call the caller hears "I couldn't
   reach the agent." once for each turn that did not go, as on a Delta call.
   The server has no voice of its own: it runs `mouth say --device call:N`,
@@ -2696,6 +2847,7 @@ above): without one it exits 2 before any of this.
   UNDELIVERED call:<N> seq <S>: not said: no mouth on PATH
   UNDELIVERED call:<N> seq <S>: not said: mouth exited <rc>: <its first line>
   ```
+
 - **Echo is dropped.** A turn that is the call's own speech heard back is
   never mailed. The log names the call, the seq and the score:
   `ECHO call:N seq S: ... | dropped: <text>`. The heard log keeps the turn.
@@ -2789,6 +2941,7 @@ given in the phone tool's host settings file,
 | where the bot may send, each address bound to a key | `<root>/channels.txt`, or `$DC_CHANNELS_FILE` |
 | call recording: `record`, `record_days` and the two notices | `~/.sessionkit/voice/settings/ears.json`; `$EARS_CONF` moves it only for a bot run by hand (the launchd job does not carry it, so it reads `~/.sessionkit/voice/settings/ears.json`) |
 | the bot's launchd job | `~/Library/LaunchAgents/dev.sessionkit.phone.bot.<agent>.plist` |
+| the bot's systemd unit, on Linux | `~/.config/systemd/user/dev.sessionkit.phone.bot.<agent>.service` |
 | what `bot install` remembers, one map per bot | `~/.sessionkit/phone/settings/phone.json`, then `phone.d/*.json` |
 | the web call's passkeys | `<root>/web/passkeys.json` |
 | the download policy, host-only: `download_limit`, `download_types`, `save_dir` | `~/.sessionkit/phone/settings/phone.json`, then `phone.d/*.json`, under `bots.<agent>`; never the environment |
@@ -2918,7 +3071,9 @@ find them there.
   still runs, judged as `dc-live` judges it, and only when the call began
   after that bot started. A file left by a bot stopped mid-call is no call.
   The files are the ones the installed job's plist names, so a reinstall
-  that changes the root still sees the call on the old one.
+  that changes the root still sees the call on the old one. With no such file,
+  or a stale one, a running bot is asked on its `call-mouth.sock`: any call it
+  has open, connected or connecting, refuses too, and so does no readable answer.
 
 ## Development
 
@@ -2961,7 +3116,9 @@ use fakes: no real account, relay, launchd job or speech server.
   can name no model for, or nobody allowed to ring
   (`tests/test_service.py`, `tests/test_install_loaded.py`,
   `tests/test_dc_host.py`, `tests/test_install_stt.py`,
-  `tests/test_callers_on_install.py`).
+  `tests/test_callers_on_install.py`). The job starts through the
+  `sessionphone` entry uv writes, so a uv rebuild that drops the bot's
+  libexec link never stops it starting (`tests/test_bot_bin_entry.py`).
 - **Chat.** Each message reaches the agent as one signed mail (see "The
   agent contract"). The agent answers with `dc-say`, and only to chats
   listed in `channels.txt` (`tests/test_seatmail.py`,
@@ -3001,8 +3158,8 @@ default, and without ears a call is still heard and answered.
 
 **What does not work, or is not here.**
 
-- **macOS only.** `bot install` writes a launchd job. There is no systemd
-  unit, and the `say` fallback is macOS's.
+- **No `say` on Linux.** The fallback voice is macOS's. With no speech server
+  there, a spoken reply goes to the caller as chat text.
 - **No hearing without an STT server.** With nothing at `DC_STT_URL`, a call
   connects but the agent does not hear the caller. `sessionphone setup` asks
   that server before the phone is linked, while there is time to install

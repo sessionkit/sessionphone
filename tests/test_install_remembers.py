@@ -60,7 +60,6 @@ def rig(monkeypatch, tmp_path, launchd, given_seat):
     for k, v in FIRST.items():
         monkeypatch.setenv(k, v)
     monkeypatch.setattr(service, "plist_path", lambda name=None: tmp_path / "job.plist")
-    monkeypatch.setattr(service, "named_python", lambda: "/venv/libexec/session-phone")
     monkeypatch.setattr(service, "ears_src", lambda: None)
     monkeypatch.setattr(dc_env.socket, "getfqdn", lambda: "mac.example.net")
     # this machine is mac, so a shell with no SESSIONMAIL_HOST still finds its

@@ -47,6 +47,7 @@ class Rig:
         s.chat_id, s.msg_id, s.offer_sdp = 12, 7, "v=0\n"
         s.chat_name, s.caller, s.has_video = "Bob Team", "Bob Team", False
         s.root_id, s.dir, s.pc = "call-12-1@test", tmp_path / "call", None
+        s.tasks = []
 
         async def names():
             pass

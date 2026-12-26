@@ -150,6 +150,12 @@ class _Contact:
 
 
 class _Account:
+    def set_config(self, key, value):
+        self.__dict__.setdefault("_config", {})[key] = value
+
+    def get_config(self, key):
+        return self.__dict__.setdefault("_config", {}).get(key)
+
     def start_io(self):
         pass
 

@@ -78,11 +78,12 @@ def test_legacy_keys_are_the_pre_102_bot():
     # PHONE-126 (sessionphone avatar), PHONE-165 (dc-xdc-realtime: an older bot would
     # take {"webxdc_realtime": ...} for a dc-say with no chat; part 2's feed job too),
     # PHONE-283 (dc-fetch: an older bot would take {"fetch": N} for a dc-say with no chat),
-    # PHONE-310 (dc-say --quote: an older bot would drop the quote and send plain)
+    # PHONE-310 (dc-say --quote: an older bot would drop the quote and send plain),
+    # a view's feed (an older bot would bind it as one by hand, and feed on when the view is dead)
     assert jobs.KEYS - jobs.LEGACY_KEYS == {"chat", "voice_message", "group", "members", "delete", "avatar",
                                             "webxdc_realtime", "webxdc_realtime_advertise",
                                             "webxdc_realtime_feed", "feed", "stop", "fetch",
-                                            "quote_msg_id"}
+                                            "quote_msg_id", "view"}
 
 
 # ---- the stamp ----

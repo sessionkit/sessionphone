@@ -97,6 +97,7 @@ async def enrol(rig, softkey) -> object:
 
 # ---- origins --------------------------------------------------------------
 
+@pytest.mark.needs_localhost
 def test_a_foreign_origin_is_refused_before_any_challenge(tmp_path):
     async def body(rig):
         async with rig.ws(origin="https://evil.example") as ws:
@@ -107,6 +108,7 @@ def test_a_foreign_origin_is_refused_before_any_challenge(tmp_path):
     serve(tmp_path, body)
 
 
+@pytest.mark.needs_localhost
 def test_no_origin_is_refused(tmp_path):
     async def body(rig):
         async with connect(f"ws://127.0.0.1:{rig.srv.port}/ws") as ws:
@@ -116,6 +118,7 @@ def test_no_origin_is_refused(tmp_path):
     serve(tmp_path, body)
 
 
+@pytest.mark.needs_localhost
 def test_the_tailnet_origin_is_allowed(tmp_path):
     async def body(rig):
         rig.srv.lookup = lambda: "host.example.ts.net"
@@ -127,6 +130,7 @@ def test_the_tailnet_origin_is_allowed(tmp_path):
     serve(tmp_path, body)
 
 
+@pytest.mark.needs_localhost
 def test_the_tailnet_root_origin_is_not_ours(tmp_path):
     """https://<ts-name> with no port is 443, which belongs to another service."""
     async def body(rig):
@@ -138,6 +142,7 @@ def test_the_tailnet_root_origin_is_not_ours(tmp_path):
     serve(tmp_path, body)
 
 
+@pytest.mark.needs_localhost
 def test_an_extra_origin_is_allowed(tmp_path):
     async def body(rig):
         async with rig.ws(origin="https://scratch.example:9999") as ws:
@@ -154,6 +159,7 @@ def test_an_extra_origin_is_allowed(tmp_path):
     {"type": "hangup"},
     {"type": "anything"},
 ])
+@pytest.mark.needs_localhost
 def test_a_locked_socket_is_refused_and_closed_and_no_call_is_made(tmp_path, first):
     async def body(rig):
         async with rig.ws() as ws:
@@ -166,6 +172,7 @@ def test_a_locked_socket_is_refused_and_closed_and_no_call_is_made(tmp_path, fir
     serve(tmp_path, body)
 
 
+@pytest.mark.needs_localhost
 @pytest.mark.parametrize("raw", ["not json", "[1, 2]", "null", b"\x00\x01"])
 def test_a_locked_socket_sending_garbage_is_closed(tmp_path, raw):
     async def body(rig):
@@ -179,6 +186,7 @@ def test_a_locked_socket_sending_garbage_is_closed(tmp_path, raw):
     serve(tmp_path, body)
 
 
+@pytest.mark.needs_localhost
 def test_a_failed_sign_in_then_call_is_still_refused(tmp_path, softkey):
     async def body(rig):
         rig.srv.keyring.new_enrol_code()
@@ -197,6 +205,7 @@ def test_a_failed_sign_in_then_call_is_still_refused(tmp_path, softkey):
 
 # ---- enrol, login, and what opens after -----------------------------------
 
+@pytest.mark.needs_localhost
 def test_enrol_then_login_then_auth_ok_opens_the_call_handler(tmp_path, softkey):
     async def body(rig):
         key = await enrol(rig, softkey)
@@ -215,6 +224,7 @@ def test_enrol_then_login_then_auth_ok_opens_the_call_handler(tmp_path, softkey)
     serve(tmp_path, body)
 
 
+@pytest.mark.needs_localhost
 def test_register_without_the_code_is_refused(tmp_path, softkey):
     """No trust-on-first-use: an empty store does not let the first visitor in."""
     async def body(rig):
@@ -229,6 +239,7 @@ def test_register_without_the_code_is_refused(tmp_path, softkey):
     serve(tmp_path, body)
 
 
+@pytest.mark.needs_localhost
 def test_enrol_with_no_code_pending_is_refused(tmp_path, softkey):
     async def body(rig):
         async with rig.ws() as ws:
@@ -243,6 +254,7 @@ def test_enrol_with_no_code_pending_is_refused(tmp_path, softkey):
     serve(tmp_path, body)
 
 
+@pytest.mark.needs_localhost
 def test_a_wrong_precheck_leaves_the_store_and_counts_a_try(tmp_path):
     async def body(rig):
         rig.srv.keyring.new_enrol_code()
@@ -255,6 +267,7 @@ def test_a_wrong_precheck_leaves_the_store_and_counts_a_try(tmp_path):
     serve(tmp_path, body)
 
 
+@pytest.mark.needs_localhost
 def test_once_this_address_has_a_passkey_enrol_is_closed(tmp_path, softkey):
     async def body(rig):
         await enrol(rig, softkey)
@@ -273,6 +286,7 @@ def test_once_this_address_has_a_passkey_enrol_is_closed(tmp_path, softkey):
     serve(tmp_path, body)
 
 
+@pytest.mark.needs_localhost
 def test_a_challenge_is_used_once(tmp_path, softkey):
     async def body(rig):
         key = await enrol(rig, softkey)
@@ -290,6 +304,7 @@ def test_a_challenge_is_used_once(tmp_path, softkey):
     serve(tmp_path, body)
 
 
+@pytest.mark.needs_localhost
 def test_an_assertion_from_another_socket_does_not_open_this_one(tmp_path, softkey):
     async def body(rig):
         key = await enrol(rig, softkey)
@@ -303,6 +318,7 @@ def test_an_assertion_from_another_socket_does_not_open_this_one(tmp_path, softk
     serve(tmp_path, body)
 
 
+@pytest.mark.needs_localhost
 def test_unlocked_unknown_messages_are_answered_not_dropped(tmp_path, softkey):
     async def body(rig):
         key = await enrol(rig, softkey)
@@ -320,6 +336,7 @@ def test_unlocked_unknown_messages_are_answered_not_dropped(tmp_path, softkey):
 
 # ---- inside a frame: crossOrigin (PHONE-139, design §5.5) -----------------
 
+@pytest.mark.needs_localhost
 def test_an_enrol_made_inside_a_frame_is_refused_and_logged(tmp_path, softkey):
     async def body(rig):
         code = rig.srv.keyring.new_enrol_code()
@@ -339,6 +356,7 @@ def test_an_enrol_made_inside_a_frame_is_refused_and_logged(tmp_path, softkey):
     serve(tmp_path, body)
 
 
+@pytest.mark.needs_localhost
 def test_a_login_made_inside_a_frame_is_refused_and_logged(tmp_path, softkey):
     async def body(rig):
         key = await enrol(rig, softkey)
@@ -358,6 +376,7 @@ def test_a_login_made_inside_a_frame_is_refused_and_logged(tmp_path, softkey):
     serve(tmp_path, body)
 
 
+@pytest.mark.needs_localhost
 def test_crossorigin_false_signs_in_as_before(tmp_path, softkey):
     """What a top-level page's browser sends: crossOrigin false, both ceremonies."""
     async def body(rig):
@@ -389,6 +408,7 @@ def _get(port, path):
         return e.code, e.headers, e.read()
 
 
+@pytest.mark.needs_localhost
 @pytest.mark.parametrize("path", ["/", "/index.html", "/?x=1"])
 def test_the_page_is_served(tmp_path, path):
     async def body(rig):
@@ -398,6 +418,7 @@ def test_the_page_is_served(tmp_path, path):
     serve(tmp_path, body)
 
 
+@pytest.mark.needs_localhost
 @pytest.mark.parametrize("path", ["/", "/index.html"])
 def test_the_page_refuses_to_be_framed_on_every_route(tmp_path, path):
     """Both routes, asserted apart, so splitting them later cannot drop a header."""
@@ -413,6 +434,7 @@ def test_the_page_refuses_to_be_framed_on_every_route(tmp_path, path):
     serve(tmp_path, body)
 
 
+@pytest.mark.needs_localhost
 def test_ws_is_unchanged_by_the_frame_headers(tmp_path):
     """/ws is left to the WebSocket handshake: no page headers on a plain GET, and the
     upgrade still opens and offers a challenge."""
@@ -425,6 +447,7 @@ def test_ws_is_unchanged_by_the_frame_headers(tmp_path):
     serve(tmp_path, body)
 
 
+@pytest.mark.needs_localhost
 @pytest.mark.parametrize("path", ["/x", "/../etc/passwd", "/page/index.html", "/passkeys.json", "/ws/x"])
 def test_anything_else_is_404(tmp_path, path):
     async def body(rig):
@@ -435,6 +458,7 @@ def test_anything_else_is_404(tmp_path, path):
 
 # ---- the bind -------------------------------------------------------------
 
+@pytest.mark.needs_localhost
 def test_the_server_binds_loopback_only(tmp_path):
     async def body(rig):
         assert rig.srv.bound() == ["127.0.0.1"]
@@ -448,7 +472,7 @@ def test_check_bind_refuses_anything_but_loopback_or_tailnet(host):
             check_bind(host, tls)
 
 
-@pytest.mark.parametrize("host", ["100.95.47.50", "fd7a:115c:a1e0::4c3a:2f33"])
+@pytest.mark.parametrize("host", ["100.64.0.7", "fd7a:115c:a1e0::7"])
 def test_a_tailnet_address_needs_tls(host):
     with pytest.raises(BindRefused, match="--tls"):
         check_bind(host, False)
@@ -485,6 +509,7 @@ def _self_signed(tmp_path):
     return c, k
 
 
+@pytest.mark.needs_localhost
 def test_tls_enrol_and_login_on_a_scratch_https_origin(tmp_path, softkey):
     cert, key_pem = _self_signed(tmp_path)
     client = ssl.create_default_context(cafile=str(cert))
@@ -512,6 +537,7 @@ def test_run_refuses_a_public_bind_with_exit_2(tmp_path):
     assert "refused" in out[0] and not (tmp_path / "web").exists()
 
 
+@pytest.mark.needs_localhost
 def test_needs_enrol_until_every_origin_has_a_passkey(tmp_path, softkey):
     async def body(rig):
         assert rig.srv.needs_enrol()
@@ -520,6 +546,7 @@ def test_needs_enrol_until_every_origin_has_a_passkey(tmp_path, softkey):
     serve(tmp_path, body)
 
 
+@pytest.mark.needs_localhost
 def test_offer_names_only_this_rps_passkeys(tmp_path):
     ring = pk.Keyring(tmp_path / "web")
     ring.save([{"id": "other", "rp_id": "host.example.ts.net", "spki": "", "alg": -7}])
@@ -565,6 +592,7 @@ def assert_no_traceback(caplog, capsys) -> None:
     assert "Traceback" not in out + err and "ConnectionClosed" not in out + err, out + err
 
 
+@pytest.mark.needs_localhost
 def test_a_drop_during_auth_logs_one_conn_line_and_no_traceback(tmp_path, caplog, capsys):
     async def body(rig):
         ws = await rig.ws()
@@ -578,6 +606,7 @@ def test_a_drop_during_auth_logs_one_conn_line_and_no_traceback(tmp_path, caplog
     assert_no_traceback(caplog, capsys)
 
 
+@pytest.mark.needs_localhost
 def test_a_drop_during_auth_is_one_json_line_on_stdout(tmp_path, caplog, capsys):
     """The pane's view: the server's default sink (_log) prints exactly ONE JSON
     line for the drop, and the line carries the time like every auth row."""
@@ -602,6 +631,7 @@ def test_a_drop_during_auth_is_one_json_line_on_stdout(tmp_path, caplog, capsys)
     assert bad == [], [r.getMessage() for r in bad]
 
 
+@pytest.mark.needs_localhost
 def test_a_drop_after_a_failed_sign_in_is_still_during_auth(tmp_path, softkey, caplog, capsys):
     async def body(rig):
         rig.srv.keyring.new_enrol_code()
@@ -620,6 +650,7 @@ def test_a_drop_after_a_failed_sign_in_is_still_during_auth(tmp_path, softkey, c
     assert_no_traceback(caplog, capsys)
 
 
+@pytest.mark.needs_localhost
 def test_a_clean_close_during_auth_logs_as_before(tmp_path, caplog, capsys):
     """SC4: a 1000 close is not news. No conn row, no traceback, the auth rows unchanged."""
     async def body(rig):
@@ -635,6 +666,7 @@ def test_a_clean_close_during_auth_logs_as_before(tmp_path, caplog, capsys):
     assert_no_traceback(caplog, capsys)
 
 
+@pytest.mark.needs_localhost
 def test_a_drop_after_sign_in_with_no_call_is_during_idle(tmp_path, softkey, caplog, capsys):
     """Foreman ruling (PHONE-137 fix-001): an authed socket with no call is "idle"."""
     async def body(rig):
@@ -653,6 +685,7 @@ def test_a_drop_after_sign_in_with_no_call_is_during_idle(tmp_path, softkey, cap
     assert_no_traceback(caplog, capsys)
 
 
+@pytest.mark.needs_localhost
 def test_a_refusal_the_server_sent_adds_no_conn_row(tmp_path, caplog, capsys):
     """A 1008 the server began logs only what the refusal logs, even when the
     client then drops instead of answering the close."""
@@ -667,6 +700,7 @@ def test_a_refusal_the_server_sent_adds_no_conn_row(tmp_path, caplog, capsys):
     assert_no_traceback(caplog, capsys)
 
 
+@pytest.mark.needs_localhost
 def test_a_client_close_with_an_error_code_is_one_conn_row(tmp_path, caplog, capsys):
     """Not a drop, but not clean either: the peer's own code is the row's code."""
     async def body(rig):
@@ -741,6 +775,7 @@ async def _enrol_offer(rig) -> dict:
         return await recv(ws)
 
 
+@pytest.mark.needs_localhost
 def test_auth_ok_names_the_role_word_by_default(tmp_path, softkey):
     async def body(rig):
         assert rig.srv.caller == "owner"
@@ -751,6 +786,7 @@ def test_auth_ok_names_the_role_word_by_default(tmp_path, softkey):
     serve(tmp_path, body)
 
 
+@pytest.mark.needs_localhost
 def test_auth_ok_and_the_passkey_label_read_the_setting(tmp_path, softkey):
     async def body(rig):
         o = await _enrol_offer(rig)
@@ -760,6 +796,7 @@ def test_auth_ok_and_the_passkey_label_read_the_setting(tmp_path, softkey):
     serve(tmp_path, body, caller="Ada")
 
 
+@pytest.mark.needs_localhost
 def test_auth_ok_reads_dc_caller_name_when_no_name_is_handed_in(tmp_path, softkey, monkeypatch):
     monkeypatch.setenv("DC_CALLER_NAME", "Bea")
 
@@ -769,6 +806,7 @@ def test_auth_ok_reads_dc_caller_name_when_no_name_is_handed_in(tmp_path, softke
     serve(tmp_path, body)
 
 
+@pytest.mark.needs_localhost
 def test_a_passkey_enrolled_under_one_name_signs_in_under_another(tmp_path, softkey):
     """SC3, no orphaning: a passkey is matched by its id and rp_id, never the
     label, so a server restarted with a new caller name still lets it in."""

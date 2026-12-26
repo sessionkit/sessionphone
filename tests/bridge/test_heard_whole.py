@@ -54,6 +54,7 @@ def _session():
     s.msg_id = 4242
     s.guest_list = list
     s.heard = _Sink()
+    s.echo, s.phrases = calls.EchoGuard(spool=None, voicemode=None), []
     return s
 
 

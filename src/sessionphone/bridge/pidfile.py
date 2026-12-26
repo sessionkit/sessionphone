@@ -3,8 +3,9 @@
 Only the bot knows its own pid. A search of every process's argv for the
 bot's name is not identity: any argv that carries the string counts (a
 `tail -f` of a file named after it, a grep, another agent whose name starts
-with this one's), and the foreground `sessionphone bot run` never carries it.
-So the bot says who it is, in its root.
+with this one's), and the foreground `sessionphone bot run` did not carry it
+until it exec'd the bot module (PHONE-342). So the bot says who it is, in its
+root.
 
 Once the bot holds the account (so a second bot, refused by the account
 lock, never writes it), it writes DC_PID_FILE (<root>/bot.pid), four lines:
@@ -27,7 +28,8 @@ Writing it never stops a bot: a failure is logged, one line, and the bot runs
 on (dc-live then says it is not running, which the line explains).
 
 For a launchd bot the pid here is the one `sessionphone bot status` reads from
-launchd: the job runs the bot module itself, no wrapper between.
+launchd: the job's `sessionphone bot run NAME` execs the bot module in place
+(service.exec_bot), so the job's process IS the bot, no wrapper between.
 
 `started` is dc-live's rule in Python: `bot install` and `bot uninstall` ask it
 whether the bot behind a call-live.json still runs, and since when.

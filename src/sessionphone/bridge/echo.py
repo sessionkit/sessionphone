@@ -145,6 +145,26 @@ NEAR_THRESHOLD = 0.70
 # At four seconds he has usually started answering the previous one.
 BACKLOG_WARN = 4.0
 
+# ---- a live call's phrases (the ears path, `EchoGuard.phrase`)
+#
+# There a phrase comes with its own times, so it is held against the lines it
+# was spoken over, not against the moment it arrived. Most phones remove our
+# voice themselves, and then a phrase that matches the line playing is HIM,
+# reading it back: "You said iPhone app in the App Store, Mac app as a
+# download", 0.91. So nothing is dropped until the call has PROVED that it
+# leaks: over one line, two phrases that match at LEAK_SCORE with LEAK_CHARS
+# between them, or one of LEAK_ALONE. A van's USB audio does. From then on a
+# phrase that matches at NEAR_THRESHOLD is ours, while the proof is fresh.
+#
+# Measured over the eight days to 22 Dec 2026, 27,352 phrases and 4,698 lines:
+# three calls leak, 13 of their phrases are dropped, all 13 ours. At 0.75 with
+# one phrase enough, two of his own went too ("You said, you said atom wants
+# the parent store known to Taskmaster"), and at 0.85 with 40 characters, two.
+LEAK_SCORE = 0.85
+LEAK_CHARS = 60
+LEAK_ALONE = 100
+LEAK_FOR = 120.0
+
 # A hard cap on remembered utterances, for memory only - the real eviction
 # is by TIME (`_expire`). It used to be a small count, and that was a bug:
 # once the guard also reads voicemode's log, a burst from another agent
@@ -387,6 +407,8 @@ class EchoGuard:
         self.spool, self._spool_at = spool, 0
         self.dropped = 0
         self.checked = 0
+        self.came_back = {}           # a line's text -> (phrases, characters) heard back (phrase)
+        self.leaked_at = None         # when that last proved that our voice comes back
         self.log, self.backlog_warn = log, backlog_warn
         self.worst_backlog = 0.0
         self.voicemode = (VoicemodeEvents(voicemode, clock=self.clock)
@@ -479,6 +501,54 @@ class EchoGuard:
         """Is this transcribed line something we played? Never mutates."""
         self.checked += 1
         now = self.clock() if at is None else at
+        self._refresh(now)
+        h = norm(heard)
+        if not h:
+            return Verdict(False)
+        best = Verdict(False)
+        live = [p for p in self.played
+                if p.start - 1.0 <= now <= p.end + self.tail]
+        for text, p in self._candidates(live):
+            s = score(heard, text)
+            if s > best.score:
+                lag = max(0.0, now - p.end)
+                bar = (self.near_threshold if lag <= self.near_window
+                       else self.threshold)
+                best = Verdict(s >= bar, s, text, lag, p.source)
+        if best.is_echo:
+            self.dropped += 1
+        return best
+
+    def phrase(self, heard, start, end):
+        """The same question for a phrase whose own times are known (epoch
+        seconds): is it one of the lines it was spoken over? An echo only once
+        the call has proved that it leaks (LEAK_SCORE). Its score says how
+        like us it was either way: the proof can come later in the same turn."""
+        self.checked += 1
+        self._refresh(end)
+        best, line = Verdict(False), None
+        live = [p for p in self.played if p.start < end and start < p.end + self.tail]
+        for text, p in self._candidates(live):
+            s = score(heard, text)
+            if s > best.score:
+                best, line = Verdict(False, s, text, max(0.0, end - p.end), p.source), p.text
+        if best.score >= LEAK_SCORE:
+            # by text: the mouth's leg reports one line in several pieces
+            n, chars = self.came_back.get(line, (0, 0))
+            n, chars = self.came_back[line] = n + 1, chars + len(norm(heard))
+            if chars >= (LEAK_CHARS if n > 1 else LEAK_ALONE):
+                self.leaked_at = end
+        best.is_echo = best.score >= self.near_threshold and self.leaks(end)
+        self.dropped += best.is_echo
+        return best
+
+    def leaks(self, at=None):
+        """Has our own voice come back on this call, lately?"""
+        now = self.clock() if at is None else at
+        return self.leaked_at is not None and now - self.leaked_at <= LEAK_FOR
+
+    def _refresh(self, now):
+        """Take in what others say they played, in playout order; forget the old."""
         self._drain_spool()
         if self.voicemode:
             for p in self.voicemode.drain():
@@ -488,11 +558,10 @@ class EchoGuard:
             self.played = deque(sorted(self.played, key=lambda p: p.end),
                                 maxlen=self.played.maxlen)
         self._expire(now)
-        h = norm(heard)
-        if not h:
-            return Verdict(False)
-        best = Verdict(False)
-        # Candidates: each utterance still in its window, AND runs of
+
+    def _candidates(self, live):
+        """(text, its last line) to hold a heard line against."""
+        # Each utterance still in its window, AND runs of
         # CONSECUTIVE ones. Lines played back to back come back as ONE
         # transcribed chunk, and against either half alone the other half is
         # unexplained, so both score low and the echo survives. Measured live:
@@ -501,8 +570,6 @@ class EchoGuard:
         # The playout clock already knows which clips ran back to back, so
         # the spans cost a second loop, not new machinery.
         played = list(self.played)
-        live = [p for p in played
-                if p.start - 1.0 <= now <= p.end + self.tail]
         cands = [(p.text, p) for p in live]
         # A run is anchored on an utterance that is still live and extends
         # BACKWARDS through the ones played immediately before it, whose own
@@ -515,16 +582,7 @@ class EchoGuard:
                     continue
                 run = played[i - n + 1:i + 1]
                 cands.append((" ".join(x.text for x in run), p))
-        for text, p in cands:
-            s = score(heard, text)
-            if s > best.score:
-                lag = max(0.0, now - p.end)
-                bar = (self.near_threshold if lag <= self.near_window
-                       else self.threshold)
-                best = Verdict(s >= bar, s, text, lag, p.source)
-        if best.is_echo:
-            self.dropped += 1
-        return best
+        return cands
 
     def cut(self, at=None):
         """Barge-in: he started talking, so we stopped. Say where.

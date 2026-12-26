@@ -374,6 +374,7 @@ def parakeet():
     srv.server_close()
 
 
+@pytest.mark.needs_localhost
 @pytest.mark.skipif(not shutil.which("curl"), reason="needs curl")
 def test_end_to_end_the_stub_refuses_the_raw_m4a_and_reads_the_decoded_wav(
         parakeet, tmp_path, tmpwav, logged, monkeypatch):
@@ -390,6 +391,7 @@ def test_end_to_end_the_stub_refuses_the_raw_m4a_and_reads_the_decoded_wav(
     assert leftovers(tmpwav) == []
 
 
+@pytest.mark.needs_localhost
 @pytest.mark.skipif(not shutil.which("curl"), reason="needs curl")
 def test_end_to_end_a_wav_goes_to_the_stub_as_it_is(parakeet, tmp_path, tmpwav, logged, monkeypatch):
     note = make_wav(tmp_path / "chunk.wav", rate=16000, channels=1)

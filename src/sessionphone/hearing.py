@@ -616,7 +616,7 @@ def default_voice_lines(environ: dict) -> list[tuple[str, str]]:
     if dc_env._get(environ, "VOICE"):
         return []
     return [_p(f"No DC_VOICE is set, so the bot speaks in the default voice, "
-               f"{dc_env.DEFAULT_VOICE}. On a Mac shared with other agents, that may be "
+               f"{dc_env.DEFAULT_VOICE}. On a computer shared with other agents, that may be "
                "another agent's voice, and a caller would hear the wrong person. To give "
                "this bot its own, set DC_VOICE (a Kokoro id, or a clone directory under "
                f"DC_VOICES_ROOT), then run `{REINSTALL}` again.")]

@@ -31,13 +31,14 @@ rules; this page has the rest.
   only)`. `--text-only` with `--call` is a usage error (exit 1, nothing
   sent).
 - `dc-hangup CHAT_ID` ends it.
-- **A call that drops says so in its chat.** When a connected call ends and
-  the bot did not end it (the connection failed, or the phone ended it), the
-  bot posts one line to the call's chat, never spoken:
+- **A call that drops says so in its chat.** When a connected call is lost
+  (the connection failed, or it closed after more than 5 s without the
+  caller's sound), the bot posts one line to the call's chat, never spoken:
   `call dropped 14:05:30 after 600 s; last audio heard 20 s before the close`.
   A call that heard nothing from the caller ends the line
-  `no audio was heard from the caller`. A call ended by `dc-hangup`, a
-  decline, or the bot stopping posts nothing. The line goes through
+  `no audio was heard from the caller`. A call the caller hangs up posts
+  nothing, nor does one ended by `dc-hangup`, a decline, or the bot
+  stopping. The line goes through
   `channels.txt` like every in-call post; a refusal or a failed send is
   logged in `bot.log`, and the transcript still goes.
 - **A call whose connection dies is ended on the phone too.** When the
@@ -47,6 +48,21 @@ rules; this page has the rest.
   `bot.log` says `ENDED msg <id> in the core: connection failed` (or
   `closed`); a failure to end it is logged there and never stops the
   transcript.
+- **An answered call that never connected says so to you.** One mail,
+  subject `NEVER CONNECTED <caller>: ended 38 s after the accept` (or
+  `during the accept`), says how long core took to accept the call and how
+  many reply lines you sent into it were not heard. `bot.log` has a line that
+  starts `NEVER CONNECTED msg <id>`, and every `ACCEPTED msg <id> in 0.4s`
+  line says how long the accept took. The mail and the line also say what
+  core said of its accept mail to the phone: that it left, and at most how
+  long after it was asked (by the bot's clock when it heard), that it failed
+  to send, or no word that it left. Every answered call has an `ACCEPT LEFT
+  msg <id>` line in `bot.log`, under its own call's stamp, when core says
+  its accept left; a word that comes up to five minutes after the call
+  closed is logged too, and says how long after the close. Nothing is
+  posted to the chat.
+  It is said whoever ended the call, your own hang-up included. A call
+  that connected, even inside a slow accept, is never said to be one.
 - Hearing them is the bot's job. It sends what they say to the
   speech-to-text server at `DC_STT_URL` ([Voice notes][voice-notes]) and
   mails you each finished turn. It also hands the call's audio to ears on
@@ -109,7 +125,12 @@ folder. This is a stable contract: a reader may rely on it.
   the user the bot runs as can read them.
 - To find every bot's mouth, glob `~/.sessionkit/phone/run/*/call-mouth.sock`
   and connect to each. The probe (`{"probe": true}`) answers with the bot's
-  agent, profile and live calls.
+  agent, profile and calls. `calls` lists the live ones by number: each is
+  open (it has a peer connection) and the caller was heard in the last
+  5 minutes, or it is still connecting. `silent` maps each open call that is
+  not live to the whole seconds since the caller was heard, as
+  `{"5531": 412}`; it is `{}` when there is none. A line or a sound that
+  names a silent call by its number is still taken.
 - A link left by a bot that crashed points at a socket nobody serves:
   `connect()` fails, as it does on a stale socket. Skip it. A restarted
   bot replaces its own link, and at a normal exit removes it if it still

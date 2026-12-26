@@ -31,11 +31,11 @@ sync and are pushed to the default executor.
 """
 import asyncio, collections, concurrent.futures, contextvars, email, email.policy, email.utils, fractions
 import json, logging, os, pathlib, re, shlex, subprocess
-import threading, time, traceback, types, uuid, wave, weakref
+import datetime, threading, time, traceback, types, uuid, wave, weakref
 
 import numpy as np
 # >>> echo-patch import
-from sessionphone.bridge.echo import EchoGuard, interrupts   # ours coming back; theirs cutting in
+from sessionphone.bridge.echo import EchoGuard, NEAR_THRESHOLD, interrupts   # ours coming back; theirs cutting in
 from sessionphone.noise import no_real_word   # '.', 'Music.', 'Um' never wake
 
 # Barge-in: if anyone speaks while the agent is speaking, the bridge stops
@@ -51,8 +51,9 @@ from sessionphone.noise import no_real_word   # '.', 'Music.', 'Um' never wake
 # he talked over it, and that only queued his turn behind it.
 #
 # It is the energy-VAD path's cut (_heard). Under DC_EARS=1 the call's
-# finals go to _ears_dispatch, which has no echo check and no barge-in,
-# so this setting does nothing there.
+# finals go to _ears_dispatch, which has no barge-in, so this setting does
+# nothing there. Our own voice is left out of his turns there by another
+# rule, EchoGuard.phrase.
 BARGE_IN = os.environ.get("DC_BARGE_IN", "1") == "1"
 
 # ...and echo suppression catches most of our voice, not all. What
@@ -87,7 +88,9 @@ from sessionphone.bridge import recording              # is a call's audio kept?
 from sessionphone import paths                         # kit settings paths, one layout
 from sessionphone import hearing                       # weights_state() and probe(): will the call hear?
 from sessionphone.bridge import firstcall              # >>> first-call-wait: the line and the music
+from sessionphone.bridge import nobody                 # is an agent there to hear the call?
 from sessionphone.bridge.floor import Floor            # a reply waits for the caller's quiet
+from sessionphone.bridge.livecall import LIVE_SILENT_S, is_live, silent_for   # open, or live too
 # A second profile (the PUBLIC relay) runs this same file
 # under its own launchd job: its own call dir, its profile name in the call's
 # mail-thread id (chat ids are per account - chat 12 exists on both), and a
@@ -130,7 +133,7 @@ def post_to_chat(account, chat_id, text, what):
 # <<< channels-gate
 
 
-# >>> drop-line: a connected call the bot did not end says so in its chat.
+# >>> drop-line: a connected call that was lost says so in its chat.
 # Someone can talk for minutes into a call that has died; one plain line in the
 # chat (never speech) tells them when it dropped, how long it ran, and how long
 # before the close the caller was last heard.
@@ -143,7 +146,54 @@ def drop_line(closed_at, started, last_heard):
         return f"call dropped {stamp}{ran}; no audio was heard from the caller"
     ago = max(0, round(closed_at - last_heard))
     return f"call dropped {stamp}{ran}; last audio heard {ago} s before the close"
+
+
+HANGUP_S = 5.0      # his sound this close to a clean close: he hung up. Lost calls were silent for 15 s and more
+
+
+def hung_up(why, misses, closed_at, last_heard):
+    """Did the caller end this call himself? A call that is lost goes silent
+    first, and closes by `connection failed` or by the consent check giving up
+    (MISSES). One the far side closed cleanly, with his sound there until the
+    close, was hung up. A clean close after a silence is still told: he may
+    have talked for minutes into a line that carried nothing."""
+    if misses or why not in REMOTE_WHYS or last_heard is None:
+        return False
+    return closed_at - last_heard <= HANGUP_S
 # <<< drop-line
+
+
+def accept_mail_said(accept_left, accept_failed):
+    """What core said of its accept mail to the phone, as the line and mail say it.
+    No word is all the bot knows of an accept with no send event: never "it had not left"."""
+    if accept_failed:
+        return "failed to send"
+    if accept_left is not None:
+        return f"left {accept_left:.1f} s after it was asked"
+    return "no word from core that it left"
+
+
+def never_connected_line(msg_id, when, accept_took, unheard, accept_mail=None):
+    """The bot.log line for a call that was answered and never connected."""
+    line = (f"NEVER CONNECTED msg {msg_id}: ended {when}; accept took {accept_took:.1f}s; "
+            f"unheard reply lines: {unheard}")
+    if accept_mail is not None:
+        line += f"; accept mail: {accept_mail}"
+    return line
+
+
+def never_connected_mail(caller, msg_id, when, accept_took, unheard, accept_mail=None):
+    """(subject, body) of the mail to the agent for such a call."""
+    body = (f"The call from {caller} (call msg {msg_id}) was answered and never connected: "
+            f"it ended {when}. Core took {accept_took:.1f} s to accept it. "
+            f"The caller heard nothing, and nothing was heard from them.")
+    if accept_mail is not None:
+        body += f" The accept's mail to the phone: {accept_mail}."
+    if unheard == 1:
+        body += " 1 reply line you sent into it was not heard."
+    elif unheard >= 2:
+        body += f" {unheard} reply lines you sent into it were not heard."
+    return f"NEVER CONNECTED {caller}: ended {when}", body
 
 
 # >>> recording-notice: the longest the greeting waits on the chat line's result,
@@ -186,16 +236,30 @@ def ack_write(path, ok, detail=""):
 # cannot connect gives up more slowly.
 import aioice.stun
 aioice.stun.RETRY_RTO = dc_env.STUN_RTO   # 2.0 unless DC_STUN_RTO
+# While a call connects, each path is tried every second instead (ice_retry.py).
+from sessionphone.bridge import ice_retry
+
+ice_retry.install()
+# A caller who changes networks in a call is followed (ice_follow.py).
+from sessionphone.bridge import ice_follow
+
+ice_follow.install()
+# What comes through our relay from an address the caller did not name is read
+# (relay_unnamed.py).
+from sessionphone.bridge import relay_unnamed
+
+relay_unnamed.install()
 # TTS, OpenAI-compatible /v1/audio/speech. A kokoro id (af_sky) goes to
 # DC_KOKORO_URL with DC_KOKORO_MODEL; a clone dir under ~/.voicemode/voices
 # goes to DC_TTS_URL with DC_TTS_MODEL (mlx-audio, clone-capable). Each bot
 # reads its own, so each can pick its TTS by a setting. Both default to
 # mlx-audio on :8890, VoiceMode's TTS. kokoro-fastapi is retired here: for it,
 # set DC_KOKORO_URL to its :8880 and DC_KOKORO_MODEL=kokoro.
+# With no DC_TTS_MODEL the clone model is VoiceMode's (dc_env.clone_model).
 VOICES_ROOT = pathlib.Path(dc_env.env("VOICES_ROOT") or HOME / ".voicemode/voices").expanduser()
 VOICE_DIR = VOICES_ROOT / dc_env.VOICE
 TTS_URL = dc_env.env("TTS_URL", "http://127.0.0.1:8890/v1/audio/speech")
-TTS_MODEL = dc_env.env("TTS_MODEL", "mlx-community/Qwen3-TTS-12Hz-1.7B-Base-bf16")
+TTS_MODEL = dc_env.clone_model()
 KOKORO_URL = dc_env.env("KOKORO_URL", "http://127.0.0.1:8890/v1/audio/speech")
 KOKORO_MODEL = dc_env.env("KOKORO_MODEL", "mlx-community/Kokoro-82M-bf16")
 KOKORO_ID = re.compile(r"^[a-z]{2}_[a-z0-9]+$")
@@ -310,6 +374,10 @@ EARS_SRC = dc_env.env("EARS_SRC")     # an ears checkout's src/, for development
 import sys
 if EARS_SRC and EARS_SRC not in sys.path:
     sys.path.insert(0, EARS_SRC)
+try:
+    from ears.callfacts import facts as call_facts   # the line's facts: rule, said, asked, id
+except ImportError:                      # no ears, or an older one: the line is plain mail
+    call_facts = None
 try:
     from ears.previews import Previews
     EARS_MISSING = None
@@ -510,6 +578,21 @@ def log(msg):
         n = _call_id
     tag = f" [call {n}]" if n else ""
     _hooks.log(f"CALL {msg}{tag}")
+
+
+def log_as(n, msg):
+    """One line logged as call N's own, from outside its task (the event
+    thread): in a context of its own, so the caller's is left as it was."""
+    def go():
+        _call_ctx.set(n)
+        log(msg)
+    contextvars.copy_context().run(go)
+
+
+def ask_aside(question):
+    """QUESTION(log), asked in a thread, as a future. A thread does not inherit
+    the stamp by itself: while two calls overlap its line would name the other."""
+    return asyncio.get_running_loop().run_in_executor(None, contextvars.copy_context().run, question, log)
 # <<< call-id-log
 
 
@@ -535,7 +618,9 @@ def reply_seen(loop, s, via):
     if fn is None:
         return
     try:
-        loop.call_soon_threadsafe(fn, via)
+        ctx = contextvars.copy_context()    # that thread has no stamp: its lines, and what it starts, are the call's
+        ctx.run(call_scope, s.msg_id)
+        loop.call_soon_threadsafe(fn, via, context=ctx)
     except Exception as e:  # noqa: BLE001 - the reply is spoken whatever this does
         log(f"reply not counted (via={via}): {type(e).__name__}")
 # <<< turn-log
@@ -616,7 +701,7 @@ def ice_pair(pc):
     """(local_type, remote_type) of the selected candidate pair, or None if
     no pair was nominated. aiortc has no public API for this: the pair is in
     aioice's PRIVATE `Connection._nominated` ({component: CandidatePair}),
-    read here only because pyproject pins aioice==0.10.2 (ice.py:424). A pin
+    read here only because pyproject pins aioice==0.15.1 (ice.py:486). A pin
     bump must re-check it. May raise: callers log the type, never crash."""
     for ice in _ice_transports(pc):
         nominated = ice._connection._nominated
@@ -678,7 +763,7 @@ def watch_ice(pc):
 # The one sign it leaves is its "Consent to send expired" INFO record, whose
 # first argument is the Connection itself. A filter on aioice's logger marks
 # that Connection; the close line looks for its own pc's Connection among the
-# marked ones. Read here only because pyproject pins aioice==0.10.2
+# marked ones. Read here only because pyproject pins aioice==0.15.1
 # (ice.py query_consent); a pin bump must re-check it. The filter passes on
 # only what aioice's logger passed before, so no new line is printed anywhere.
 import aioice.ice
@@ -719,6 +804,9 @@ def watch_consent():
 
 watch_consent()
 from sessionphone.bridge import ice_checks  # >>> ice-checks (PHONE-329): per-call check timings by pair TYPE; installs on import, AFTER watch_consent
+from sessionphone.bridge import hear_count   # what was missing of his sound, one line at the close
+
+hear_count.install()
 
 
 def consent_misses(pc):
@@ -772,6 +860,13 @@ TTS_MODE = (dc_env.env("TTS", "auto") or "auto").strip().lower()
 SAY_BIN = "/usr/bin/say"
 # >>> first-call-wait: a line, then music, while the speech models download
 FIRST_CALL_WAIT = dc_env.FIRST_CALL_WAIT
+NOBODY_LINE = dc_env.NOBODY_LINE      # >>> nobody: an incoming call asks whether an agent is there
+NOBODY_ASK_S = 10.0     # ... and waits this long for the answer, at most
+NOBODY_SAY_S = 20.0     # the sentence's render and playout, at most
+WAITS_EVERY_S = 3.0     # >>> waits: how often a call asks whether the agent sits at a question
+WAITS_FOR_S = 60.0      # ... for so long after the caller's words or the agent's, and then
+WAITS_LATER_S = 10.0    # ... this often: "I'll look", minutes of work, and then the question
+WAITS_AGAIN_S = 20.0    # after the sentence, words count anew for the same question: before, they may be its echo
 WAIT_MUSIC = dc_env.WAIT_MUSIC
 
 
@@ -904,6 +999,37 @@ def flat(text):
     uses this, never one_line: what the caller said reaches the agent whole,
     however long the turn."""
     return " ".join((text or "").split())
+
+
+LINE_FACTS = ("Ears-Rule", "Ears-Said", "Ears-Said-Asked", "Ears-Said-Id")
+
+
+def line_headers(text, start, end, guests=()):
+    """The call line's facts for one turn: its times, and sessionvoice's say
+    of each seat. {} with no ears to import.
+
+    The times go only when GUESTS are on the call. A pager reads a turn with
+    times as one said in a room: the seat's name wakes it, and a turn with no
+    name does only for a short while after its last line. With nobody else on
+    the call every turn is for the seat that holds it, so the turn goes as
+    plain mail To that seat, which wakes it."""
+    if call_facts is None:
+        return {}
+    def iso(t):
+        return datetime.datetime.fromtimestamp(t).astimezone().isoformat(timespec="milliseconds")
+    out = {"Ears-Kind": "spoken", "Ears-Source": "call",
+           "Ears-Start": iso(start), "Ears-End": iso(end)}
+    try:
+        got = call_facts(text, start)
+        for k in LINE_FACTS:
+            v = got.get(k)
+            if isinstance(v, str) and v:
+                out[k] = v
+    except Exception:
+        out = {k: out[k] for k in ("Ears-Kind", "Ears-Source", "Ears-Start", "Ears-End")}
+    if not guests:
+        del out["Ears-Start"], out["Ears-End"]
+    return out
 
 
 def one_line(text, n=400):
@@ -2032,6 +2158,8 @@ class Utterances:
 LISTEN_WAIT = 0.7        # s with no frame from him before the default listen loop fills
 # >>> ears-clock
 EARS_WAIT = 0.7          # s with no frame from him before the timeout path fills
+NO_SOUND_S = 10.0        # s with no frame on a connected call before the agent is told
+SOUND_BACK_S = 2.0       # s of sound before it is told that it is back: a dying line lets a stray packet through
 FILL_CAP = 2.0           # s: the most silence one fill writes
 WALL_LEAD = 0.5          # s: the wav may run this far ahead of the wall clock, no further
 
@@ -2132,18 +2260,38 @@ class CallSession:
     ringing = False      # holding an incoming call for dc-answer: no pc yet, so never "live"
     picked = False       # dc-answer won the ring (set on the calls loop, so no race with RING_WAIT)
     closed = None        # why close() ran; set even when there is no pc yet
+    closed_at = None     # wall time close() first ran: a late word of the accept's mail counts from it
+    accepted_at = None   # wall time core's accept returned
+    accept_took = None   # seconds core's accept took
+    accept_asked = None  # wall time the accept was asked of core
+    accept_left = None   # seconds from accept_asked to core's word that the accept's mail left
+    accept_failed = False   # core said it could not send the accept's mail
+    unheard = 0          # reply lines sent into the call while it was not connected
+    never_said = False   # NEVER CONNECTED is said once
     # >>> turn-log: defaults for a session made without __init__,
     # as the tests make them. `awaiting` is a TUPLE and is rebound, never
     # appended to: a class-level list would be one list shared by every session.
     pc = None
     speaking = False
+    turn_start = None          # class defaults: a session built without __init__ has none
+    turn_end = None
     noreply_task = None
+    waits_task = None    # >>> waits: the look at the agent's window while it runs
+    waits_until = 0.0    # ... until when it looks often,
+    waits_told = False   # ... and whether the caller was told of this question
+    waits_floor = 0.0    # ... and until when his words don't bring the sentence again
     turn_n = 0           # turns mailed (or tried) on this call, counting from 1
     awaiting = ()        # (n, msgid, t_mailed) of mailed turns with no reply yet, by n
     # <<< turn-log
     wait_task = None     # >>> first-call-wait: the wait's task while it runs; close() cancels it
     track_end = None     # >>> close-cause: (exception class, ICE state, epoch) when a listen loop ended
+    nobody = False       # >>> nobody: no agent hears this call; it is told so and ended
+    nobody_asked = None  # the question while it is out
+    caller_addr = ""     # the caller's address, for the owner's own words
     caller_muted = False  # >>> caller-mute: the mute state last told to the seat; a call starts unmuted
+    unmuted_at = 0.0      # >>> no-sound: when they last unmuted: a gap counts from there, not from before the mute
+    no_sound_since = None  # ... when the gap began that the seat was told of; None = told of none
+    back_since = None     # ... when sound came again in that gap
 
     def __init__(self, manager, account, chat_id, msg_id=None, offer_sdp=None, has_video=False):
         self.manager, self.account = manager, account
@@ -2185,9 +2333,11 @@ class CallSession:
         # a speakerphone in a noisy room puts our speech back into their mic,
         # and it returns labelled as the caller. See echo.py.
         self.echo = EchoGuard(log=log)
+        self.phrases = []       # the open turn's (text, verdict), on the ears path
 # <<< echo-patch init
         self.started = None
         self.invited = []          # guests added mid-call by dc-invite
+        self.inviting = set()      # those whose invite is being mailed now
         # a chosen opening line and voice for an outgoing call; None = the usual
         self.greeting, self.greet_voice = None, None
         # >>> ring-first: set while an incoming call rings the agent; None = never rang
@@ -2204,6 +2354,8 @@ class CallSession:
         self.turn_timer = None
         self.previews = Previews()
         self.speaking = False      # the VAD's in_speech, kept by _feed
+        self.turn_start = None     # wall clock of the turn's first rising edge
+        self.turn_end = None       # wall clock when the turn's last chunk closed
         self.preview_id = None     # Message-ID of the newest preview this turn
 
     def guest_list(self):
@@ -2217,27 +2369,48 @@ class CallSession:
         return out
 
     async def invite(self, addr):
-        """Add a guest mid-call and mail them the way in."""
-        if addr in self.guest_list():
-            log(f"invite: {addr} is already on this call")
+        """Add a guest mid-call and mail them the way in. ADDR may be a bare
+        seat name, a box on this host. The mail is To the guest, so a pager that
+        wakes its seat for mail To it wakes on the invite; a turn is only a Cc.
+        A standing guest is mailed too: until then it may be asleep."""
+        if "@" not in addr:
+            addr = f"{addr}@{seatmail.id_host()}"
+        name = addr.split("@")[0]
+        if addr in self.invited or addr in self.inviting:
+            log(f"invite: {addr} is already on this call, or being invited")
+            return
+        self.inviting.add(addr)
+        stamp = time.strftime("%H:%M", time.localtime(self.started or time.time()))
+        loop = asyncio.get_running_loop()
+        mailing = loop.run_in_executor(None, lambda: _hooks.mail_in(
+            self.chat_name, self.chat_id, "call",
+            f"You are on {self.caller}'s call, live since {stamp}. Each line "
+            "said is mailed to you in this thread from now on.\n\n"
+            "1. Be woken by each line (without this they only ride along):\n"
+            "     pager rule add 'wake x-delta-chat-kind:call'\n"
+            "   After the call:\n"
+            "     pager rule remove 'wake x-delta-chat-kind:call'\n"
+            f"2. Say hello now, in your own voice, on {seatmail.id_host()}:\n"
+            f"     mouth say --device call:{self.msg_id} \"Hello, {name.capitalize()} here.\"\n"
+            "3. From another host, or with no mouth, mail the bridge instead, "
+            "threaded to the call:\n"
+            f"     message send {dc_env.ADDR} \\\n"
+            f"       -r '<{self.root_id}>' -s 'your line' -f FILE\n\n"
+            "One or two sentences at a time: it is read aloud.",
+            in_reply_to=self.root_id, to=addr, call=self.msg_id,
+            reply_to=dc_env.ADDR, keep=False,
+            subject=f"INVITED to the call with {self.caller}"))
+        try:
+            sent = await mailing
+        finally:
+            self.inviting.discard(addr)
+        if sent is False:   # the caller is told so, and nobody is copied
+            log(f"INVITE NOT MAILED to {addr}: not added to the call in chat {self.chat_id}")
+            await self.speak(f"I could not reach {name}.")
             return
         self.invited.append(addr)
-        stamp = time.strftime("%H:%M", time.localtime(self.started or time.time()))
         log(f"INVITED {addr} to the call in chat {self.chat_id}")
-        loop = asyncio.get_running_loop()
-        await loop.run_in_executor(None, lambda: _hooks.mail_in(
-            self.chat_name, self.chat_id, "call",
-            f"You are on {self.caller}'s call, live since {stamp}. Every line "
-            "said reaches you as a reply to this thread from now on. To be "
-            "HEARD, mail the bridge and thread to the call root - spell the "
-            "address out, Reply-To will not do it for a CLI:\n"
-            f"  message send {dc_env.ADDR} \\\n"
-            f"    -r '<{self.root_id}>' -s 'your line' -f FILE\n"
-            "One or two sentences: it is read aloud and cannot be interrupted.",
-            in_reply_to=self.root_id, cc=[addr],
-            reply_to=dc_env.ADDR,
-            subject=f"INVITED to the call with {self.caller}"))
-        await self.speak(f"{addr.split('@')[0]} is on the call now.")
+        await self.speak(f"{name} is on the call now.")
 
     # ---- shared setup
 
@@ -2326,6 +2499,8 @@ class CallSession:
         if now_muted == self.caller_muted:
             return
         self.caller_muted = now_muted
+        if not now_muted:
+            self.unmuted_at = time.time()   # >>> no-sound
         log(f"caller {'MUTED' if now_muted else 'UNMUTED'} on msg {self.msg_id}: telling the seat")
         _keep(asyncio.get_running_loop().run_in_executor(None, self._mail_muted, now_muted))
 
@@ -2348,6 +2523,65 @@ class CallSession:
             log(f"caller {word.lower()} mail failed:\n" + traceback.format_exc())
     # <<< caller-mute
 
+    # >>> no-sound
+    def _no_sound(self, now):
+        """A listen loop woke with no frame from the caller (each LISTEN_WAIT or
+        EARS_WAIT). NO_SOUND_S of that on a connected call is one line to the
+        seat, once a gap: the microphone went away (both AirPods out), another
+        app took it, or the line lost it. Not while they are muted by their own
+        word. A phone whose caller is only quiet sends a packet every few
+        hundred ms, so it never comes here for long. The call goes on, and
+        nothing is spoken: the seat decides."""
+        self.back_since = None
+        if self.no_sound_since is not None or self.caller_muted or self.closed:
+            return
+        quiet = silent_for(self, now)
+        if quiet is None:               # not connected yet
+            return
+        since = max(now - quiet, self.unmuted_at)
+        if now - since < NO_SOUND_S:
+            return
+        self.no_sound_since = since
+        log(f"NO SOUND from the caller on msg {self.msg_id} for {now - since:.0f} s, "
+            "and the call is connected: telling the seat")
+        _keep(asyncio.get_running_loop().run_in_executor(None, self._mail_sound, since, None))
+
+    def _sound(self, now):
+        """A frame from the caller. After a gap the seat was told of, SOUND_BACK_S
+        of them, with no wait between, is one line: the sound is back."""
+        if self.no_sound_since is None:
+            return
+        if self.back_since is None:
+            self.back_since = now
+        if now - self.back_since < SOUND_BACK_S:
+            return
+        since, back = self.no_sound_since, self.back_since
+        self.no_sound_since = self.back_since = None
+        log(f"the caller's sound is back on msg {self.msg_id} after {back - since:.0f} s: telling the seat")
+        _keep(asyncio.get_running_loop().run_in_executor(None, self._mail_sound, since, back))
+
+    def _mail_sound(self, since, back):
+        """One line to the seat, threaded on the call; BACK is None while the gap
+        lasts. Runs in the executor."""
+        at = time.strftime("%H:%M:%S", time.localtime(since))
+        if back is None:
+            subject = f"NO SOUND from {self.caller} since {at}"
+            text = (f"No sound has come from {self.caller} since {at}, and the call is still connected. "
+                    "Their microphone may be gone (AirPods taken out, another app using it), or the "
+                    "line is bad. They may still hear you. You will be told when it is back.")
+        else:
+            subject = f"SOUND BACK from {self.caller}, gone {back - since:.0f} s"
+            text = (f"The sound from {self.caller} is back since {time.strftime('%H:%M:%S', time.localtime(back))}. "
+                    f"What they said since {at} may not have reached the call.")
+        try:
+            _hooks.mail_in(
+                self.chat_name, self.chat_id, "call", text,
+                in_reply_to=self.root_id, reply_to=dc_env.ADDR,
+                call=self.msg_id, subject=subject)
+        except Exception:
+            log("caller sound mail failed:\n" + traceback.format_exc())
+    # <<< no-sound
+
     async def _names(self):
         loop = asyncio.get_running_loop()
         try:
@@ -2357,15 +2591,30 @@ class CallSession:
             if self.msg_id:
                 msg = self.account.get_message_by_id(self.msg_id)
                 snap = await loop.run_in_executor(None, msg.get_snapshot)
-                self.caller = snap.sender.get_snapshot().display_name
+                who = snap.sender.get_snapshot()
+                self.caller = who.display_name
+                self.caller_addr = getattr(who, "address", None) or ""
             else:
                 self.caller = self.chat_name       # a 1:1 chat is named after the other side
         except Exception:
             log("could not name the caller:\n" + traceback.format_exc())
 
+    def _ice_servers(self):
+        """The relay's STUN and TURN servers, from core. The demo's is its
+        gate (democall.py)."""
+        return self.account.ice_servers()
+
+    def _offer_in(self, sdp):
+        """The offer as it is taken. The demo's is cut down (demooffer.py)."""
+        return sdp
+
+    def _answer_out(self, sdp):
+        """The answer as it leaves. The demo's names no address of this machine."""
+        return sdp
+
     async def _build_pc(self):
         loop = asyncio.get_running_loop()
-        ice = await loop.run_in_executor(None, self.account.ice_servers)
+        ice = await loop.run_in_executor(None, self._ice_servers)
         log(ice_servers_summary(ice))   # >>> ice-redact: never the TURN credential
         servers = []
         for s in ice or []:
@@ -2403,7 +2652,7 @@ class CallSession:
         @pc.on("track")
         def on_track(track):
             log(f"remote track: {track.kind}")
-            if track.kind == "audio":
+            if track.kind == "audio" and not self.nobody:   # >>> nobody: not heard, not recorded
                 self.tasks.append(asyncio.ensure_future(self._listen(track)))
             else:
                 self.tasks.append(asyncio.ensure_future(self._drain(track)))
@@ -2475,6 +2724,9 @@ class CallSession:
     async def _open(self):
         """The call is up: the chat line, the mail, the notice, the greeting."""
         self.started = time.time()
+        if self.nobody:
+            await self._nobody_here()
+            return
         # >>> overlap (PHONE-297): the newest call in a chat is THE live call.
         # A call that opens behind a newer one in its chat (it rang first,
         # connected later) leaves the live file and the stamp to that one.
@@ -2514,6 +2766,58 @@ class CallSession:
         await self._rec_notice_speak()  # >>> recording-notice: before the greeting
         await self.speak(greeting, self.greet_voice, self.greet_voice or None, opening=True)
 
+    # >>> nobody (bridge/nobody.py)
+    async def _nobody_answer(self):
+        """Whether nobody is behind this call, once the answer is in. A question
+        that takes too long is no answer: the call goes as it always did."""
+        asked, self.nobody_asked = self.nobody_asked, None
+        if asked is None:
+            return
+        try:
+            self.nobody = bool(await asyncio.wait_for(asked, NOBODY_ASK_S))
+        except asyncio.TimeoutError:
+            log(f"who hears the agent's box: no answer in {NOBODY_ASK_S:g}s, the call goes on")
+        if self.nobody:
+            log(f"NOBODY hears {dc_env.MAILTO}: msg {self.msg_id} is told so and ended")
+
+    async def _nobody_here(self):
+        """One true sentence in place of the greeting, then the bot hangs up. No
+        live file, no recording, no CALL CONNECTED mail: the agent, when there
+        is one, finds a MISSED mail. A sentence TTS can't say goes into the
+        chat (speak's fallback)."""
+        loop = asyncio.get_running_loop()
+        loop.run_in_executor(None, self._mail_nobody)
+
+        async def say():
+            await self.speak(nobody.line(self.caller_addr), opening=True)
+            await asyncio.sleep(self.voice.queued_s() + 0.3)
+        try:
+            await asyncio.wait_for(say(), NOBODY_SAY_S)
+        except Exception:  # noqa: BLE001 - said or not, the call ends
+            log("the no-agent line failed:\n" + traceback.format_exc())
+        if self.closed:
+            return
+        self.bot_ends = True            # >>> drop-line: before end_call can echo
+        try:
+            msg = self.account.get_message_by_id(self.msg_id)
+            await loop.run_in_executor(None, msg.end_call)
+        except Exception as e:  # noqa: BLE001
+            log(f"end_call failed: {e}")
+        await self.close("no agent running", by_bot=True)
+
+    def _mail_nobody(self):
+        """The agent's word of a call it was not there for. Runs in the executor."""
+        try:
+            _hooks.mail_in(
+                self.chat_name, self.chat_id, "call",
+                f"MISSED call from {self.caller} (call msg {self.msg_id}): no agent was running. "
+                f"They heard: \"{nobody.line(self.caller_addr)}\" Nothing they said was heard or recorded.",
+                in_reply_to=self.root_id,
+                subject=f"MISSED {self.caller}: no agent running")
+        except Exception:
+            log("missed-call mail failed:\n" + traceback.format_exc())
+    # <<< nobody
+
     # >>> first-call-wait
     async def _first_call_wait(self):
         """The first call's wait (bridge/firstcall.py): while the stt and tts
@@ -2539,19 +2843,24 @@ class CallSession:
 
     async def run(self):
         call_scope(self.msg_id)         # >>> overlap: its lines are its own from the first
+        if NOBODY_LINE:                 # >>> nobody: asked beside the set-up
+            self.nobody_asked = ask_aside(nobody.gone)
         await self._names()
         log(f"INCOMING msg {self.msg_id} chat {self.chat_id} ({self.chat_name}) from {self.caller}, video={self.has_video}")
         loop = asyncio.get_running_loop()
         # >>> ring-first
-        if RING and not await self._ring(loop):
-            return
+        if RING:
+            await self._nobody_answer()     # >>> nobody: a phone does not ring for no one
+            if not self.nobody and not await self._ring(loop):
+                return
         # <<< ring-first
         pc = await self._build_pc()
-        await pc.setRemoteDescription(RTCSessionDescription(sdp=self.offer_sdp, type="offer"))
+        await self._nobody_answer()     # >>> nobody: before the first track can be listened to
+        await self._their_side(pc, "offer", self._offer_in(self.offer_sdp))
         answer = await pc.createAnswer()
         t = time.time()
         await pc.setLocalDescription(answer)       # gathers ICE before it returns
-        sdp = pc.localDescription.sdp
+        sdp = self._answer_out(pc.localDescription.sdp)
         log(f"answer ready in {time.time()-t:.1f}s, {sum(1 for l in sdp.splitlines() if l.startswith('a=candidate'))} candidates")
         self.dir.mkdir(parents=True, exist_ok=True)
         (self.dir / "offer.sdp").write_text(self.offer_sdp)
@@ -2572,14 +2881,62 @@ class CallSession:
                 await self.close(self.closed)
             log(f"NOT ACCEPTING msg {self.msg_id}: it ended while the answer "
                 f"was being built ({time.time()-t:.1f}s of ICE)")
-            if self.answer_go is not None:   # >>> ring-first: it rang the agent; say how it ended
+            if self.answer_go is not None or self.nobody:   # >>> ring-first: it rang the agent; say how it ended
                 loop.run_in_executor(None, self._mail_missed,
                                      f"{self.closed or 'ended'} while connecting", time.time() - t)
             return
         # <<< call-id-accept
         msg = self.account.get_message_by_id(self.msg_id)
+        self.accept_asked = time.time()
         await loop.run_in_executor(None, msg.accept_incoming_call, sdp)
-        log(f"ACCEPTED msg {self.msg_id}")
+        self.accept_took = time.time() - self.accept_asked
+        log(f"ACCEPTED msg {self.msg_id} in {self.accept_took:.1f}s")
+        if self.closed and not self.connected:  # it ended while core was accepting, and never connected
+            self._never_connected("during the accept")
+        elif not self.closed:   # a call that connected and ended inside a slow accept was a call: nothing said
+            self.accepted_at = time.time()
+
+    def accept_sent(self, delivered, at, closed_at=None):
+        """Core's word on the accept's mail: it left, or it could not be sent.
+        Logged as this call's own line, whichever thread hears it. AT is when
+        the bot heard, so the seconds are an upper bound. CLOSED_AT: when the
+        call's close began, for a word heard after it (the manager keeps such
+        a call a while); the line then says how long after. A word heard
+        before the close began gets no such clause."""
+        if self.accept_asked is None or self.accept_left is not None or self.accept_failed:
+            return
+        after = max(0.0, at - self.accept_asked)
+        late = "" if closed_at is None or closed_at > at else f", {at - closed_at:.1f}s after the call closed"
+        if delivered:
+            self.accept_left = after
+            log_as(self.msg_id, f"ACCEPT LEFT msg {self.msg_id}: core says the accept's mail left "
+                                f"{after:.1f}s after it was asked{late}")
+        else:
+            self.accept_failed = True
+            log_as(self.msg_id, f"ACCEPT FAILED msg {self.msg_id}: core could not send the accept's mail "
+                                f"({after:.1f}s after it was asked{late})")
+
+    def _never_connected(self, when):
+        """An answered call that never connected: log it, mail the agent once."""
+        if self.never_said:
+            return
+        self.never_said = True
+        took = self.accept_took or 0.0
+        said = accept_mail_said(self.accept_left, self.accept_failed)
+        log(never_connected_line(self.msg_id, when, took, self.unheard, accept_mail=said))
+        subject, body = never_connected_mail(self.caller, self.msg_id, when, took, self.unheard,
+                                             accept_mail=said)
+
+        def mail():
+            try:
+                _hooks.mail_in(self.chat_name, self.chat_id, "call", body,
+                               in_reply_to=self.root_id, subject=subject)
+            except Exception:  # noqa: BLE001 - a mail that fails is logged, never raised
+                log("never-connected mail failed:\n" + traceback.format_exc())
+        try:
+            _keep(asyncio.get_running_loop().run_in_executor(None, mail))
+        except Exception:  # noqa: BLE001 - nor may its start break close()
+            log("never-connected mail failed:\n" + traceback.format_exc())
 
     # >>> call-id
     def _dirname(self):
@@ -2690,9 +3047,24 @@ class CallSession:
     async def accepted(self, answer_sdp):
         log(f"ANSWERED msg {self.msg_id}")
         (self.dir / "answer.sdp").write_text(answer_sdp)
-        await self.pc.setRemoteDescription(RTCSessionDescription(sdp=answer_sdp, type="answer"))
+        await self._their_side(self.pc, "answer", answer_sdp)
 
     # ---- media
+
+    async def _their_side(self, pc, kind, sdp):
+        await pc.setRemoteDescription(RTCSessionDescription(sdp=sdp, type=kind))
+        self.tasks.append(asyncio.ensure_future(self._no_more_paths(pc)))
+
+    async def _no_more_paths(self, pc):
+        """The apps never say that they have named their last address, and until
+        somebody says it aioice (0.11.0 on) calls no call failed: one that no
+        path answers would stay at `checking`, and the agent would never hear of
+        it. So the bot says it, once the first paths are given up. Not at once:
+        a call whose offer names no address we can try would then fail before
+        the caller's own check has named one."""
+        await asyncio.sleep(ice_retry.gives_up_s())
+        if self.pc is pc and not self.connected:
+            await pc.addIceCandidate(None)
 
     async def _add_candidate(self, data):
         try:
@@ -2738,6 +3110,7 @@ class CallSession:
                 try:
                     frame = await asyncio.wait_for(track.recv(), timeout=LISTEN_WAIT)
                 except asyncio.TimeoutError:
+                    self._no_sound(time.time())     # >>> no-sound
                     # no packets at all (Opus DTX, or the mic stopped): the VAD
                     # still needs its 700 ms of quiet to close an utterance
                     for _ in range(int(TURN_JOIN_OPEN / PTIME)):
@@ -2749,7 +3122,8 @@ class CallSession:
                         earleg.feed(self, silence_b)
                         self.wav_samples += IN_SAMPLES
                     continue
-                self.last_heard = time.time()   # >>> drop-line: his last frame, wall time
+                self.last_heard = now = time.time()   # >>> drop-line: his last frame, wall time
+                self._sound(now)                # >>> no-sound
                 for f in resampler.resample(frame):
                     pcm = f.to_ndarray().reshape(-1).astype(np.int16)
                     self._feed(vad, pcm)
@@ -2836,10 +3210,13 @@ class CallSession:
                 except asyncio.TimeoutError:
                     # no packets (Opus DTX, or the mic stopped): the audio clock
                     # must still move, or no silence ever ends his turn
-                    fill(clock.timeout(time.time()))
+                    now = time.time()
+                    fill(clock.timeout(now))
+                    self._no_sound(now)         # >>> no-sound
                     continue
                 now = time.time()
                 self.last_heard = now           # >>> drop-line: the same instant as the clock's
+                self._sound(now)                # >>> no-sound
                 fill(clock.frame(frame, now))
                 if meta is None:
                     # the recording's audio second 0 on the wall clock: a tap log
@@ -2895,15 +3272,40 @@ class CallSession:
         """Called by ears from any thread (pipe.close runs in an executor)."""
         self.loop.call_soon_threadsafe(self._ears_dispatch, e)
 
+    def _his_words(self, text, phrases):
+        """A turn's text without our own voice in it: ears joins the turn from
+        its phrases, and each has the guard's verdict. A phrase heard before the
+        call proved that it leaks is judged again here, by the score it had. A
+        text that is not its phrases joined (a turn decoded again) is kept whole:
+        his words are never dropped in doubt."""
+        ours = [bool(v) or (self.echo.leaks() and v.score >= NEAR_THRESHOLD) for _, v in phrases]
+        joined = " ".join(p for p, _ in phrases)
+        if not any(ours) or not text.startswith(joined):
+            return text
+        kept = [p for (p, _), our in zip(phrases, ours) if not our] + [text[len(joined):].strip()]
+        kept = " ".join(p for p in kept if p)
+        log(f"ECHO turn: {sum(ours)} of {len(phrases)} phrases were our own voice; "
+            f"{'left out' if kept else 'not mailed'}")
+        return kept
+
     def _ears_dispatch(self, e):
         if e.type == "final":
             if e.text.strip():
-                log(f"HEARD seg {e.seg} [{e.start:.2f}-{e.end:.2f}] lag {(e.t or 0) - e.end:.2f}s: {one_line(e.text)}")
+                lag = (e.t or 0) - e.end
+                log(f"HEARD seg {e.seg} [{e.start:.2f}-{e.end:.2f}] lag {lag:.2f}s: {one_line(e.text)}")
+                end = time.time() - max(0.0, lag)
+                v = self.echo.phrase(e.text, end - (e.end - e.start), end)
+                self.phrases.append((e.text.strip(), v))
+                if v:
+                    log(f"ECHO seg {e.seg}: {v}")
+                    return
                 self.heard.partial(flat(e.text), seg=e.seg)
                 if not not_speech(e.text):
                     self._words()       # his words: the floor's cap waits (bridge/floor.py)
         elif e.type == "vad":
             self.speaking = bool(e.get("speech"))
+            if self.speaking:
+                self._turn_began()
             # >>> recording-ears-speech
             log("user_speech_started" if self.speaking else "user_speech_stopped")
             # <<< recording-ears-speech
@@ -2912,10 +3314,18 @@ class CallSession:
             x = e.extra
             log(f"TURN (ears {x.get('reason')}, wait {x.get('wait_s')}, by {x.get('by')}"
                 f"{', partial tail' if x.get('partial_tail') else ''}): {one_line(e.text)}")
+            phrases, self.phrases = self.phrases, []
+            text = self._his_words(e.text, phrases)
+            if not text:
+                self._turn_times()      # all of it was ours: no turn, and the next one starts fresh
+                return
             self.ears_futs.append(asyncio.ensure_future(
-                self._mail_turn(e.text, detector=f"ears-{x.get('reason') or 'turn'}")))
+                self._mail_turn(text, detector=f"ears-{x.get('reason') or 'turn'}")))
         elif e.type == "preview" and PREVIEWS:
-            p = types.SimpleNamespace(text=e.text, turn=e.get("turn"), seq=e.get("seq"), at=e.end, turn_start=e.start)
+            text = self._his_words(e.text, self.phrases)
+            if not text:
+                return
+            p = types.SimpleNamespace(text=text, turn=e.get("turn"), seq=e.get("seq"), at=e.end, turn_start=e.start)
             self.ears_futs.append(asyncio.ensure_future(self._preview_out(p)))
         elif e.type == "error":
             log(f"ears error: {e.get('message')}{' (fatal)' if e.get('fatal') else ''}")
@@ -2931,6 +3341,8 @@ class CallSession:
         was = vad.in_speech
         path = vad.feed(pcm)
         self.speaking = vad.in_speech
+        if vad.in_speech and not was:
+            self._turn_began()
         if path:
             self._chunk(path)
         elif HOLD_TURN and vad.in_speech and not was:
@@ -2947,7 +3359,9 @@ class CallSession:
         self.turn_pending.add(seq)
         # ms, not the log's 1 s stamp: measuring his pauses off the log gave 14
         # negative gaps out of 42.
-        log(f"chunk {seq} {path.name} closed t={time.time():.3f}")
+        t = time.time()
+        log(f"chunk {seq} {path.name} closed t={t:.3f}")
+        self.turn_end = t
         self._turn_cancel()
         # >>> recording-switch: a chunk is a unit. Off: STT reads it, then it goes.
         kept = self._rec_check().on
@@ -2957,6 +3371,21 @@ class CallSession:
             recording.mark_transient(self.dir, "a chunk is kept only until speech-to-text returns")
         self.tasks.append(asyncio.ensure_future(self._heard(path, seq, transient=not kept)))
         # <<< recording-switch
+
+    def _turn_began(self):
+        """A rising edge: the turn's start, only if the turn has nothing yet."""
+        if self.turn_start is None and not self.turn_parts and not self.turn_pending:
+            self.turn_start = time.time()
+
+    def _turn_times(self):
+        """(start, end) of the turn going out; clears both."""
+        start, end = self.turn_start, self.turn_end
+        self.turn_start = self.turn_end = None
+        if end is None:
+            end = time.time()
+        if start is None or start > end:
+            start = end
+        return start, end
 
     def _turn_cancel(self):
         if self.turn_timer and not self.turn_timer.done():
@@ -3016,7 +3445,9 @@ class CallSession:
             self.heard.turn(text, detector=detector)
             log(f"NOISE {detector or 'turn'} after TURN {self.turn_n}: no real word "
                 f"| dropped: {one_line(text)}")
+            self._turn_times()
             return
+        start, end = self._turn_times()
         # The number and the Message-ID are taken HERE, before the send: ears
         # turns are separate futures, so two sends can finish out of order,
         # and TURN <n> must stay in the order he spoke them.
@@ -3039,7 +3470,7 @@ class CallSession:
                                       reply_to=dc_env.ADDR,
                                       cc=cc,
                                       supersedes=last_preview,
-                                      headers={"Medium": "voice"},
+                                      headers={"Medium": "voice", **line_headers(text, start, end, cc)},
                                       call=self.msg_id,
                                       refusal=why), why
         fut = loop.run_in_executor(None, send)
@@ -3100,6 +3531,50 @@ class CallSession:
             self._unanswered("hang-up")   # landed after close(): no reply can reach it now
             return
         self._noreply_arm(n)
+        self._waits_arm(new_words=True)
+
+    # >>> waits (bridge/nobody.py): the agent is there, and at a question in its window
+    def _waits_arm(self, new_words=False):
+        """Look at the agent's window, often for a while: the caller spoke
+        (NEW_WORDS), or the agent did and may stop at a question next."""
+        if not NOBODY_LINE or not self.pc or self.closed or self.voicemail:
+            return
+        if new_words and time.monotonic() >= self.waits_floor:
+            self.waits_told = False
+        self.waits_until = time.monotonic() + WAITS_FOR_S
+        if self.waits_task is None or self.waits_task.done():
+            self.waits_task = _keep(asyncio.ensure_future(self._waits_watch()))
+
+    async def _waits_watch(self):
+        """Tell the caller, once a question and once more when he speaks again,
+        that the agent is at it. A question may be answered as fast as it came,
+        so it counts when two looks in a row see it; it is not said over him.
+        It is the bridge's word, not a reply. Runs until the call ends."""
+        # Once the agent's questions go to the owner's phone as well, "in my window" is no longer the only place
+        # to answer: the sentence has to name the phone then.
+        call_scope(self.msg_id)     # whoever armed it
+        seen = 0
+        while not self.closed:
+            often = seen or time.monotonic() < self.waits_until
+            await asyncio.sleep(WAITS_EVERY_S if often else WAITS_LATER_S)
+            if not await ask_aside(nobody.waits):
+                seen, self.waits_told, self.waits_floor = 0, False, 0.0
+                continue
+            seen += 1
+            if seen < 2 or self.waits_told or self.speaking or self.closed:
+                continue
+            self.waits_told = True
+            self.waits_floor = time.monotonic() + WAITS_AGAIN_S     # its echo comes while it is said, too
+            log(f"WAITS box={dc_env.MAILTO}: the agent is at a question in its window, the caller is told")
+            self._noreply_cancel()      # this says more than the holding line
+            await self.speak(nobody.waits_line(self.caller_addr), None, "bridge")
+            self.waits_floor = time.monotonic() + WAITS_AGAIN_S
+
+    def _waits_cancel(self):
+        task, self.waits_task = self.waits_task, None
+        if task is not None and not task.done():
+            task.cancel()
+    # <<< waits
 
     # ---- the no-reply watchdog
 
@@ -3152,11 +3627,14 @@ class CallSession:
         would be a guess. Runs on the calls loop, never from speak(): the
         greeting, the invite notice and a holding line are the bridge's own
         words, not replies."""
+        if not getattr(self, "connected", False):
+            self.unheard += 1
         self._noreply_cancel()
         now = time.time()
         for n, _mid, t in self.awaiting:
             log(f"TURN {n} taken=replied via={via} after {now - t:.1f}s")
         self.awaiting = ()
+        self._waits_arm()           # >>> waits: "let me look", and then it stops at a question
 
     def _unanswered(self, before):
         """Every awaiting turn is resolved `unknown`: no reply came before
@@ -3371,12 +3849,13 @@ class CallSession:
         """End the call. BY_BOT: the bot ended it (dc-hangup, a decline, the bot
         stopping); so is a call marked bot_ends before the bot asked the core
         to end it. Anything else that closes a connected call is a drop, and
-        the chat is told (drop-line). WHY is for the log only, never read."""
+        the chat is told (drop-line), unless the caller hung up (hung_up)."""
         if self.msg_id is not None:
             call_scope(self.msg_id)     # >>> overlap: a close is logged as its own call
         # >>> ring-first: a call can end before it has a pc (while it rings)
         if not self.closed:
             self.closed = why or "closed"
+            self.closed_at = time.time()    # >>> accept-left: where the close began, once
         if self.answer_go is not None:  # stop ringing now, not at RING_WAIT
             self.answer_go.set()
         # <<< ring-first
@@ -3387,7 +3866,11 @@ class CallSession:
             return
         pc, self.pc = self.pc, None
         log(f"closing msg {self.msg_id}: {self._close_line(why, pc)}")   # >>> close-cause
-        if self.connected and not (by_bot or self.bot_ends):
+        if self.connected and (missing := hear_count.said(pc)):
+            log(missing)
+        if self.accepted_at is not None and not self.connected:
+            self._never_connected(f"{max(0.0, time.time() - self.accepted_at):.0f} s after the accept")
+        if self.connected and not (by_bot or self.bot_ends or self._hung_up(why, pc)):
             self._drop_line_post(time.time())   # >>> drop-line: off the loop, never awaited
         if why in DEAD_WHYS and not (by_bot or self.bot_ends or self.remote_ended):
             self._dead_end_call(why)    # >>> dead-call-end: off the loop, never awaited
@@ -3402,6 +3885,7 @@ class CallSession:
         self._rec_close()               # >>> recording-close: this call's tape only
         self._turn_cancel()
         self._noreply_cancel()          # >>> no-reply
+        self._waits_cancel()            # >>> waits
         if EARS:
             try:
                 await self._ears_close()   # his last words (ears' final turn), before the tasks die
@@ -3422,7 +3906,7 @@ class CallSession:
         except Exception:
             pass
         self.manager.forget(self)
-        if self.connected:
+        if self.connected and not self.nobody:
             self.heard.event("call-ended", reason=str(why))
             try:
                 await asyncio.get_running_loop().run_in_executor(None, self.transcript_out)
@@ -3436,6 +3920,18 @@ class CallSession:
     # The core may report that end back as CallEnded while end_call still runs,
     # and that close() carries no by_bot; this keeps it from reading as a drop.
     bot_ends = False
+
+    def _hung_up(self, why, pc):
+        """hung_up() for this close. Delta's own line in the chat says the call
+        is over then, so the bot adds none. Never raises."""
+        try:
+            misses = consent_misses(pc)
+        except Exception:  # noqa: BLE001 - not known: judged by the rest
+            misses = None
+        if not hung_up(why, misses, time.time(), self.last_heard):
+            return False
+        log(f"no drop line in chat {self.chat_id}: the caller hung up")
+        return True
 
     def _drop_line_post(self, closed_at):
         """Post the drop line in the executor and return at once: a slow or
@@ -3769,27 +4265,6 @@ def pack_gone(what, e):
 
 
 # >>> overlap (PHONE-297)
-# A connected call with no audio from the caller for this long no longer
-# counts as live: dc-say, dc-invite and `dc-say --call` pass it by, and a new
-# call or a dial in its chat is not blocked by it. A phone sends audio while
-# its caller is quiet or muted (Opus DTX still sends a packet every few
-# hundred ms), so minutes with no frame at all is a dead line: the call that
-# lived 136 min had none after its second minute. The call is NOT ended here:
-# a silent call whose connection is still up stays open until dc-hangup ends
-# it. A connection that dies is ended in the core by its close (PHONE-299,
-# dead-call-end), so the caller's app shows it over.
-LIVE_SILENT_S = 300.0
-
-
-def _silent_for(s, now):
-    """Seconds since the caller's last audio on a connected call (since the
-    open, if none came yet); None while it is still connecting."""
-    if not getattr(s, "connected", False):
-        return None
-    heard = getattr(s, "last_heard", None) or getattr(s, "started", None)
-    return None if heard is None else now - heard
-
-
 def _in_call(s, coro):
     """Run CORO on the calls loop as call S's own work: its lines carry S's id."""
     async def scoped():
@@ -3976,8 +4451,65 @@ class CallManager:
             s.remote_ended = True       # >>> dead-call-end: the core knows; no end_call from a close
             asyncio.run_coroutine_threadsafe(s.close("CallEnded event"), self.loop)
 
+    # >>> accept-left: a call that closed with no word of its accept's mail is kept, for a late one
+    LATE_WORD_S = 300.0     # how long: core holds a send 8 s, 30 s, 60 s and more
+    late = None             # {msg_id: (session, closed_at)}; made at first use (a manager made without __init__)
+
+    def _late(self, now):
+        """The closed calls still waiting for core's word; the stale ones are let go."""
+        late = self.__dict__.setdefault("late", {})     # one step: two threads never make one each
+        for mid, (_s, closed_at) in list(late.items()):
+            if now - closed_at > self.LATE_WORD_S:
+                late.pop(mid, None)
+        return late
+    # <<< accept-left
+
+    def sent(self, account, delivered, chat_id, msg_id):
+        """Core's send event: was it the accept's mail of an answered call, one
+        that is up, or one that closed in the last minutes with no word yet?"""
+        at = time.time()
+        # a call still in sessions whose close has begun carries that time: its word is a late one too
+        cands = [(s, getattr(s, "closed_at", None)) for s in list(self.sessions.values())
+                 if s.chat_id == int(chat_id) and s.accept_asked is not None
+                 and s.accept_left is None and not s.accept_failed]
+        cands += [(s, closed_at) for s, closed_at in list(self._late(at).values())
+                  if s.chat_id == int(chat_id) and s.accept_left is None and not s.accept_failed
+                  and all(s is not c for c, _ in cands)]    # forget() ran between the two reads: one call, once
+        if not cands:
+            return
+        try:
+            snap = account.get_message_by_id(int(msg_id)).get_snapshot()
+            if getattr(snap, "system_message_type", None) != "CallAccepted":
+                return
+            quote = getattr(snap, "quote", None)
+            call_id = None
+            if quote is not None and getattr(quote, "kind", None) == "WithMessage":
+                call_id = getattr(quote, "message_id", None)
+        except Exception as e:  # noqa: BLE001 - a failed read is logged, never raised
+            log(f"accept mail check failed for msg {msg_id}: {e.__class__.__name__}: {e}")
+            return
+        if call_id is None and len(cands) == 1:     # no quote to tell by: one answered call, so its own
+            picked = cands
+        else:
+            picked = [(s, closed_at) for s, closed_at in cands if s.msg_id == call_id]
+        for s, closed_at in picked:
+            s.accept_sent(delivered, at, closed_at)
+            self.late.pop(s.msg_id, None)   # it has its word: a closed call goes, whichever list it was in
+
     def forget(self, s):
+        # >>> accept-left: answered, and no word of its accept's mail yet: kept for a late one. Kept BEFORE
+        # it leaves the sessions: a word heard between the two finds it (in both lists it is one candidate)
+        waits = (getattr(s, "accept_asked", None) is not None and getattr(s, "accept_left", None) is None
+                 and not getattr(s, "accept_failed", False))
+        if waits:
+            now = time.time()
+            self._late(now).setdefault(s.msg_id, (s, getattr(s, "closed_at", None) or now))
+        # <<< accept-left
         self.sessions.pop(s.msg_id, None)
+        # >>> accept-left: its word came while it was being kept: let go, as sent() lets one go
+        if waits and (getattr(s, "accept_left", None) is not None or getattr(s, "accept_failed", False)):
+            self.late.pop(s.msg_id, None)
+        # <<< accept-left
 
     # >>> stop: the bot is being stopped (SIGTERM, launchd's stop)
     def stop(self, why, budget=None):
@@ -4035,12 +4567,13 @@ class CallManager:
 
     def live_for_chat(self, chat_id):
         """The calls in a chat that count as live, oldest first: a peer
-        connection, and audio from the caller inside LIVE_SILENT_S."""
+        connection, and audio from the caller inside LIVE_SILENT_S (livecall)."""
         now, live = time.time(), []
         for s in self.held_for_chat(chat_id):
-            quiet = _silent_for(s, now)
-            if quiet is not None and quiet > LIVE_SILENT_S:
-                if not getattr(s, "silent_logged", False):
+            if not is_live(s, now):
+                quiet = silent_for(s, now)
+                # not so if the call was closed or heard again on another thread just now
+                if quiet is not None and quiet > LIVE_SILENT_S and not getattr(s, "silent_logged", False):
                     s.silent_logged = True
                     log(f"msg {s.msg_id}: no audio from the caller for {quiet:.0f} s "
                         f"(over {LIVE_SILENT_S:g} s): not live (still open)")
@@ -4088,4 +4621,5 @@ invite = _manager.invite
 live_call_id = _manager.live_call_id            # >>> call-id
 place, accepted, hangup = _manager.place, _manager.accepted, _manager.hangup
 answer = _manager.answer                        # >>> ring-first
+sent = _manager.sent
 stop = _manager.stop                            # >>> stop

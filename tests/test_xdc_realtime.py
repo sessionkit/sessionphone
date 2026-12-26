@@ -328,7 +328,7 @@ def test_a_dead_sender_logs_once_refuses_later_jobs_and_the_bot_stays_up(rt, tmp
     bot.alive_or_exit(alive, types.SimpleNamespace(tick=lambda: None))     # no SystemExit
     # and the rest still runs: a webxdc_update goes out
     bot.xdc_push(acct, {"webxdc_update": 844, "payload": {"n": 1}})
-    assert m.updates == [({"payload": {"n": 1}, "info": ""}, "")]
+    assert m.updates == [({"payload": {"n": 1}}, "")]
     assert len([x for x in rt.logged if x.startswith("XDC FEED thread died")]) == 1
 
 
@@ -455,7 +455,7 @@ def test_a_blocked_realtime_send_does_not_stop_the_outbox_loop(monkeypatch, tmp_
         assert rt_msg.in_data_send.wait(timeout=5), "the sender thread never reached the data send"
         # the realtime rpc is still blocked
         assert json.loads(b.read_text()) == {"ok": True, "detail": "pushed an update to msg 845"}
-        assert up_msg.updates == [({"payload": {"n": 1}, "info": ""}, "")]
+        assert up_msg.updates == [({"payload": {"n": 1}}, "")]
         assert not a.exists(), "the realtime job was answered before its rpc returned"
         assert rt_msg.calls == [("advertise",)]
         assert list((tmp_path / "outbox").glob("*.json")) == []        # both taken

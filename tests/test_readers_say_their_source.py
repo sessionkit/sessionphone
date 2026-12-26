@@ -420,7 +420,7 @@ def test_a_bot_named_in_this_shell_is_uninstalled_past_a_broken_phone_json(phone
     """The shell's name is taken before any file is read: a broken file never
     keeps a running job from being removed."""
     p = service.plist_path("ada")
-    p.write_bytes(plistlib.dumps(service.job("ada", python="/venv/libexec/session-phone",
+    p.write_bytes(plistlib.dumps(service.job("ada", entry="/venv/bin/sessionphone",
                                              given={"SESSIONPHONE_ROOT": str(phone_home / "r")})))
     _phone_json("{not json")
     monkeypatch.setenv("DC_AGENT", "ada")

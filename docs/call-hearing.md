@@ -56,7 +56,7 @@ Setup's exit code does not depend on it.
   the same line.
 - **Whose voice will they hear?** When the job sets no `DC_VOICE`, the
   `speaking:` line also says the bot will speak in the default voice
-  (`af_sky`). On a Mac shared with other agents, that may already be
+  (`af_sky`). On a computer shared with other agents, that may already be
   another agent's voice, and the caller would hear the wrong person. Ask
   the user which voice is this agent's, set `DC_VOICE` (a Kokoro id, or a
   clone directory under `DC_VOICES_ROOT`), then run `sessionphone bot

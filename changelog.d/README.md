@@ -13,6 +13,9 @@ entries into `CHANGELOG.md`.
   short name, the tail of its branch name.
 - **A task that changes its entry edits its own fragment.** It never adds a
   second one, and never renames the first.
+- **An egg whose branch names no task** has its entry filed by
+  `git egg hatch` as `changelog.d/<sha>.md`: the egg's commit, twelve hex
+  digits. Nobody writes that name by hand, and nobody renames it.
 - **A change no user would notice writes no fragment** (tests only, internal
   tooling, CI). Its description says so, in these words:
   `Changelog: none, no user-visible change`.

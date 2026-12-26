@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# dc-xdc-realtime [--profile public] MSG_ID PAYLOAD_JSON
+# dc-xdc-realtime [--profile public] MSG_ID PAYLOAD_JSON|-
 # dc-xdc-realtime [--profile public] --advertise MSG_ID
 # dc-xdc-realtime [--profile public] --feed MSG_ID [--stop]
 # Send realtime data into a webxdc app the bot sent earlier (MSG_ID is in the
 # bot log: "SENT FILE ... msg N"). Only peers that have the app open right now
 # get it: realtime data is ephemeral, never stored, never replayed, and nothing
 # confirms it arrived. For state that must survive a reopen, use dc-xdc-update.
+# PAYLOAD_JSON of exactly "-" reads the payload from stdin: an argument can be
+# read by other accounts on the host while the process lives, stdin cannot.
 # PAYLOAD_JSON is any JSON; the app reads JSON.parse(new TextDecoder().decode(data)).
 # Encoded, it may be at most 128000 bytes: bigger is refused, never truncated.
 # The first data the bot sends to a msg advertises first. --advertise
@@ -14,6 +16,8 @@
 # this agent's sayings, streamed live by the bot until --stop, a restart
 # included (the Guide Trail). Only a chat listed in the bot's
 # DC_XDC_FEED_CHATS may be fed: unset, no feed binds. List only your own 1:1 chat.
+# A Session View sets DC_XDC_FEED_VIEW to the lock file it holds, and its feed
+# then ends with it. You do not set it: a feed you bind ends by --stop.
 # Gated on the chat the message is in, like dc-xdc-update. The bot
 # hands the job to its realtime sender thread, which answers when the send
 # returns, so this tool waits up to 30 s for that answer.
@@ -53,18 +57,26 @@ if [ -n "$FEED" ]; then
   if [ -n "$STOP" ]; then
     JOB="$(python3 -c 'import json,sys;print(json.dumps({"webxdc_realtime_feed":int(sys.argv[1]),"stop":True}))' "$MSG")"
   else
-    JOB="$(python3 -c 'import json,sys;print(json.dumps({"webxdc_realtime_feed":int(sys.argv[1]),"feed":"heard"}))' "$MSG")"
+    JOB="$(python3 -c 'import json,sys
+job = {"webxdc_realtime_feed": int(sys.argv[1]), "feed": "heard"}
+if sys.argv[2]:
+    job["view"] = sys.argv[2]
+print(json.dumps(job))' "$MSG" "${DC_XDC_FEED_VIEW:-}")"
   fi
 elif [ -n "$ADVERTISE" ]; then
   JOB="$(python3 -c 'import json,sys;print(json.dumps({"webxdc_realtime_advertise":int(sys.argv[1])}))' "$MSG")"
 else
-  if ! JOB="$(python3 -c 'import json,sys
+  PY='import json,sys
 try:
-    p = json.loads(sys.argv[2])
+    p = json.loads(sys.stdin.read())
 except ValueError as e:
     sys.exit(f"dc-xdc-realtime: PAYLOAD_JSON is not JSON ({e}); nothing was queued")
-print(json.dumps({"webxdc_realtime": int(sys.argv[1]), "payload": p}))' "$MSG" "$2")"; then
-    exit 1
+print(json.dumps({"webxdc_realtime": int(sys.argv[1]), "payload": p}))'
+  # "-": the payload is all of stdin; either way python reads it on stdin, never as an argument
+  if [ "$2" = "-" ]; then
+    JOB="$(python3 -c "$PY" "$MSG")" || exit 1
+  else
+    JOB="$(printf '%s' "$2" | python3 -c "$PY" "$MSG")" || exit 1
   fi
 fi
 dc_precheck msg "$MSG" "" "$PROFILE" || exit $?

@@ -12,7 +12,7 @@ docs/bot-install.md, which the skill's setup step 7 links) now
 says, in this order: look for the `starting plain:` line; give its repair, then
 a new `session start`; only then the stopgap. It keeps the rule that
 --hear-here runs only when the user asks, and invents no repair for the
-`starting plain:` lines that carry none (held, macOS-only, could not check).
+`starting plain:` lines that carry none (held, could not check).
 
 sessiontools is not a dependency here, so its line is pinned as text.
 """
@@ -82,13 +82,13 @@ def test_the_hear_here_rule_is_kept_and_follows_the_plain_part():
 
 
 def test_only_the_missing_box_line_carries_a_repair():
-    """default_seat.py: held, LINUX, UNBOXED and UNSURE lines have no `repair:`."""
+    """default_seat.py: held, UNBOXED and UNSURE lines have no `repair:`."""
     part = _plain_part()
     assert part.count("; repair:") == 1, part          # the NO_BOX line, quoted once
     assert "Only the missing-box line carries a `repair:`" in part
     assert "so do not invent one: tell the user the line as it stands" in part
     # each other form is named for what it says, with no fix of its own
-    for said in ("`held by ...; that one does`", "`macOS-only for now`", "`could not check`"):
+    for said in ("`held by ...; that one does`", "`could not check`"):
         assert said in part, said
     after = part.split("so do not invent one", 1)[1]
     for fix in ("message setup", "sessionkit setup", "session start", "--hear-here"):

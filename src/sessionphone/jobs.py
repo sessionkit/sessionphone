@@ -18,11 +18,17 @@ before it writes anything.
 - check(outbox, job): the refusal text, or None. Exit 3 and "restart the bot"
   from `python -m sessionphone.jobs check`, and nothing is queued.
 
+- take(path) / withdraw(path): a lock on the job file says who has it, so a
+  tool that says NOT TAKEN has removed the job first and the bot never sends it.
+  A stamp with `locks` says the bot takes that lock.
+
 Imports no Delta Chat code and no dc_env: a tool runs it with whatever python
 it finds, as it runs sessionphone.channels.
 """
 from __future__ import annotations
 
+import fcntl
+import io
 import json
 import os
 import pathlib
@@ -30,6 +36,7 @@ import sys
 import time
 
 STAMP = ".bot"      # no .json suffix: the bot's OUTBOX.glob("*.json") never takes it
+LOCKS = "locks"     # in the stamp: this bot holds a lock on a job while it works on it
 
 # Every job key bridge/bot.py reads (job["k"], job.get("k"), "k" in job,
 # chat_ref(job, "k")). tests/test_jobs.py pins this set against bot.py.
@@ -42,6 +49,7 @@ KEYS = frozenset({
     "quote_msg_id",     # dc-say --quote: never msg_id, which means "react to this"
     "webxdc_realtime", "webxdc_realtime_advertise",    # dc-xdc-realtime
     "webxdc_realtime_feed", "feed", "stop",            # a heard feed into an app
+    "view",         # the lock a Session View holds: its feed ends with it
 })
 
 # What a bot that wrote no stamp reads: bot.py at d6529e2, the last master
@@ -55,7 +63,9 @@ LEGACY_KEYS = frozenset({
 # Kickstart first: a bot `bot install` did not make (a hand-written launchd job,
 # as in one field case) gets a SECOND launchd job for the same account from a re-run
 # of install, as `channels seed`'s refusal says.
-RESTART = ("restart the bot (kickstart its launchd job: `launchctl kickstart -k gui/UID/LABEL`; "
+_KICK = ("kickstart its launchd job: `launchctl kickstart -k gui/UID/LABEL`" if sys.platform == "darwin"
+         else "restart its unit: `systemctl --user restart LABEL`")
+RESTART = (f"restart the bot ({_KICK}; "
            "`sessionphone bot install` again only for a bot install made); nothing was queued")
 
 
@@ -81,7 +91,7 @@ def write_stamp(outbox: pathlib.Path, list_path: pathlib.Path | None = None,
     path.parent.mkdir(parents=True, exist_ok=True)
     rec = {"pid": os.getpid() if pid is None else pid,
            "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-           "version": _version(), "keys": sorted(KEYS),
+           "version": _version(), "keys": sorted(KEYS), LOCKS: True,
            "list": str(list_path) if list_path is not None else None}
     part = path.with_name(f"{STAMP}.{os.getpid()}.part")
     fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
@@ -119,6 +129,49 @@ def pid_alive(pid: object) -> bool:
     return True
 
 
+def take(path: pathlib.Path) -> io.TextIOWrapper | None:
+    """The bot's side: the job at PATH, open and locked until it is closed. None
+    if it is not there, its writer is withdrawing it, or it is already gone."""
+    try:
+        f = open(path, encoding="utf-8")    # noqa: SIM115 - the caller closes it
+    except OSError:
+        return None
+    try:
+        fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if os.fstat(f.fileno()).st_nlink:
+            return f
+    except OSError:
+        pass
+    f.close()
+    return None
+
+
+def withdraw(path: pathlib.Path) -> str:
+    """The writer's side: take back the job at PATH if no bot has it. -> "gone"
+    (the bot took it and is done), "working" (the bot holds it), "old" (a live
+    bot that takes no lock, so nobody can tell; the file is left), "busy PID"
+    (removed, so it will not be sent; the live bot PID reads this outbox and had
+    not come to it) or "withdrawn" (removed, and no live bot reads this outbox).
+    Raises OSError."""
+    path = pathlib.Path(path)
+    try:
+        with open(path, "rb") as f:
+            try:
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return "working"
+            if not os.fstat(f.fileno()).st_nlink:   # done between the open and the lock
+                return "gone"
+            rec = read_stamp(path.parent)
+            live = rec is not None and pid_alive(rec.get("pid"))
+            if live and not rec.get(LOCKS):
+                return "old"
+            path.unlink()                           # under the lock: take() sees st_nlink 0
+    except FileNotFoundError:
+        return "gone"
+    return f"busy {rec['pid']}" if live else "withdrawn"
+
+
 def _keys(names) -> str:
     return ", ".join(f"'{k}'" for k in sorted(names))
 
@@ -149,11 +202,18 @@ def check(outbox: pathlib.Path, job: dict) -> str | None:
 
 def main(argv: list[str] | None = None) -> int:
     """check --outbox DIR [--tool NAME] JOB_JSON
+    withdraw FILE
+
+    JOB_JSON of exactly "-" means the job is all of stdin (the dc-* tools use
+    this: an argument can be read by other accounts on the host).
 
     For the dc-* tools, before a job is written. Exit 0: the bot on DIR reads
     every key in JOB_JSON. Exit 3: it would not, the refusal on stderr (it says
     "restart the bot"), and the tool queues nothing. Exit 2: usage, or JOB_JSON
     is not a JSON object.
+
+    withdraw FILE prints withdraw()'s word and exits 0; a fault says why on
+    stderr and exits 2.
     """
     import argparse
     ap = argparse.ArgumentParser(prog="python -m sessionphone.jobs")
@@ -162,9 +222,18 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--outbox", type=pathlib.Path, required=True)
     c.add_argument("--tool", default="jobs")
     c.add_argument("job")
+    w = sub.add_parser("withdraw")
+    w.add_argument("file", type=pathlib.Path)
     a = ap.parse_args(argv)
+    if a.verb == "withdraw":
+        try:
+            print(withdraw(a.file))
+        except OSError as exc:
+            print(f"jobs: could not withdraw {a.file}: {exc}", file=sys.stderr)
+            return 2
+        return 0
     try:
-        job = json.loads(a.job)
+        job = json.loads(sys.stdin.read() if a.job == "-" else a.job)
     except ValueError as exc:
         print(f"{a.tool}: the job is not JSON ({exc}); nothing was queued", file=sys.stderr)
         return 2

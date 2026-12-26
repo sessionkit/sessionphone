@@ -75,7 +75,10 @@ def site_of(tool: pathlib.Path) -> str:
 
 def run_as_launchd(job: dict, home: pathlib.Path) -> subprocess.CompletedProcess:
     """The job's interpreter, in the job's directory, with the job's env and
-    the HOME (and TMPDIR) launchd gives a user agent: nothing of this shell."""
+    the HOME (and TMPDIR) launchd gives a user agent: nothing of this shell.
+    The job's program is the venv's `sessionphone` entry, whose `bot run`
+    execs the venv's python; these jobs name that python as their entry, so
+    ProgramArguments[0] stands in for it."""
     env = dict(job["EnvironmentVariables"])
     env["HOME"] = str(home)
     env["TMPDIR"] = os.environ.get("TMPDIR", "/tmp")
@@ -99,12 +102,12 @@ def the_job(monkeypatch, tmp_path):
     monkeypatch.delenv("CLAUDE_CODE_AGENT", raising=False)
     for k in ("UV_TOOL_BIN_DIR", "XDG_BIN_HOME", "XDG_DATA_HOME"):    # uv's bin dir is ~/.local/bin here
         monkeypatch.delenv(k, raising=False)
-    return service.job("agent", python=sys.executable), home
+    return service.job("agent", entry=sys.executable), home
 
 
 def bot_install_job() -> dict:
     """The job `bot install` would write now, after the fake tool is in place."""
-    return service.job("agent", python=sys.executable)
+    return service.job("agent", entry=sys.executable)
 
 
 def missing(r: subprocess.CompletedProcess) -> str:

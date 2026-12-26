@@ -129,11 +129,13 @@ DC_PID_FILE="${DC_PID_FILE:-$_DC_BOT_HOME/bot.pid}"
 export DC_AGENT DC_ROOT DC_LIVE DC_ACKS DC_CALLS_DIR DC_LOG DC_UNDELIVERED DC_PID_FILE
 # the heard feed into a webxdc app (bridge/xdc_feed.py): chat ids the
 # heard log may be read out into (unset = none, so no feed binds; list only
-# your own 1:1 chat), and feeds at once. The bot reads them from ITS OWN
+# your own 1:1 chat), feeds at once, and the seconds after which the feed of
+# a Session View that is gone ends. The bot reads them from ITS OWN
 # environment, as it reads the channels list.
 DC_XDC_FEED_CHATS="${DC_XDC_FEED_CHATS:-}"
 DC_XDC_FEEDS_MAX="${DC_XDC_FEEDS_MAX:-2}"
-export DC_XDC_FEED_CHATS DC_XDC_FEEDS_MAX
+DC_XDC_FEED_VIEW_GONE_S="${DC_XDC_FEED_VIEW_GONE_S:-120}"
+export DC_XDC_FEED_CHATS DC_XDC_FEEDS_MAX DC_XDC_FEED_VIEW_GONE_S
 # the first call's wait (bridge/firstcall.py): on/off, and the music file it
 # plays while the speech models download (missing = the line alone). The bot
 # reads them from ITS OWN environment. The music is root-wide: one for every
@@ -141,6 +143,10 @@ export DC_XDC_FEED_CHATS DC_XDC_FEEDS_MAX
 DC_FIRST_CALL_WAIT="${DC_FIRST_CALL_WAIT:-on}"
 DC_WAIT_MUSIC="${DC_WAIT_MUSIC:-$DC_ROOT/wait-music.opus}"
 export DC_FIRST_CALL_WAIT DC_WAIT_MUSIC
+# a call to an agent that isn't running (bridge/nobody.py) hears so and ends:
+# on/off. The bot reads it from ITS OWN environment.
+DC_NOBODY_LINE="${DC_NOBODY_LINE:-on}"
+export DC_NOBODY_LINE
 # the bot's Delta Chat display name (sessionphone/displayname.py): unset = the
 # agent's name, title-cased, unless the account has one set by hand. The bot
 # reads it from ITS OWN environment, at its start.
@@ -228,6 +234,8 @@ dc_live() {
 }
 # <<< channels-precheck
 # >>> job-shape
+# The job goes to the checker on stdin (job "-"), never as an argument: an
+# argument can be read by other accounts on the host while the process lives.
 # dc_shape OUTBOX JSON: does the bot on OUTBOX read every key in the job JSON?
 # It stamps the keys it reads in OUTBOX/.bot at start; with no stamp, or a dead
 # one, it is judged a bot older than the stamp (sessionphone.jobs.LEGACY_KEYS).
@@ -239,7 +247,7 @@ dc_shape() {
   if "$_DC_PY" -c 'import sys
 sys.path[0] = sys.argv.pop(1)
 from sessionphone.jobs import main
-sys.exit(main(sys.argv[1:]))' "$_DC_HOME/src" check --outbox "$1" --tool "$(basename "$0")" "$2"; then rc=0; else rc=$?; fi
+sys.exit(main(sys.argv[1:]))' "$_DC_HOME/src" check --outbox "$1" --tool "$(basename "$0")" - <<<"$2"; then rc=0; else rc=$?; fi
   case "$rc" in
     0) return 0 ;;
     3) return 3 ;;      # refused: the detail, saying "restart the bot", is on stderr
@@ -252,14 +260,36 @@ sys.exit(main(sys.argv[1:]))' "$_DC_HOME/src" check --outbox "$1" --tool "$(base
 # <root>/public/outbox, read by no bot, while the tool says "queued").
 # Every bot polls its outbox each second and unlinks a job
 # once handled, so wait up to DC_TAKEN_WAIT seconds (10; 0 = don't wait, but a
-# job the bot gates is always waited for: dc_wait) for FILE
-# to go. Still there: say so loudly, leave it, and return 3.
+# job the bot gates is always waited for: dc_wait) for FILE to go. Still there:
+# withdraw it (sessionphone.jobs), so NOT TAKEN is never said of a job the bot
+# may send later. Returns 0 the bot took it; 3 NOT TAKEN (withdrawn; or, with a
+# bot that takes no lock or a failed withdraw, the file is left); 4 NOT
+# CONFIRMED, the bot still at work on it after DC_WORK_WAIT more seconds (60).
 dc_taken() {
-  local f="$1" n i=0
+  local f="$1" n w word i=0
   n="$(dc_wait)"
   [ "$n" = 0 ] && return 0
   while [ -e "$f" ] && [ "$i" -lt $((n * 5)) ]; do sleep 0.2; i=$((i + 1)); done
   [ -e "$f" ] || return 0
+  word=$("$_DC_PY" -c 'import sys
+sys.path[0] = sys.argv.pop(1)
+from sessionphone.jobs import main
+sys.exit(main(sys.argv[1:]))' "$_DC_HOME/src" withdraw "$f") || word=""
+  case "$word" in
+    gone) return 0 ;;
+    busy\ *)
+      echo "$(basename "$0"): NOT TAKEN - the bot (pid ${word#busy }) was busy and did not take the job in ${n}s, so it was withdrawn and nothing was sent. Try again. Its log: $DC_LOG" >&2
+      return 3 ;;
+    withdrawn)
+      echo "$(basename "$0"): NOT TAKEN - no bot took the job in ${n}s, so it was withdrawn and nothing was sent. Nothing may read $(dirname "$f") (DC_ROOT=$DC_ROOT): set DC_ROOT to your bot's root." >&2
+      return 3 ;;
+    working)
+      w="${DC_WORK_WAIT:-60}"; i=0
+      while [ -e "$f" ] && [ "$i" -lt $((w * 5)) ]; do sleep 0.2; i=$((i + 1)); done
+      [ -e "$f" ] || return 0
+      echo "$(basename "$0"): NOT CONFIRMED - the bot took the job and is still at work on it after $((n + w))s; it may still go. Do not resend before you look. Its log: $DC_LOG" >&2
+      return 4 ;;
+  esac
   echo "$(basename "$0"): NOT TAKEN - no bot took the job in ${n}s, so nothing may read $(dirname "$f") (DC_ROOT=$DC_ROOT). It is still there: $f. Set DC_ROOT to your bot's root, or move the job into its outbox. REMOVE IT before you resend, or it goes twice once a bot reads that outbox." >&2
   return 3
 }
@@ -309,16 +339,16 @@ except Exception as e:
 # checked against the keys the running bot reads (dc_shape) and only then
 # written whole and renamed in: the bot globs *.json once a second. Returns
 # dc_ack's code: 0 done, 3 refused (by dc_shape too) or not taken, 4 gated and
-# NOT CONFIRMED; 2 when dc_shape could not run.
+# NOT CONFIRMED, or the bot still at work on it; 2 when dc_shape could not run.
 dc_job() {
   mkdir -p "$1" "$DC_ACKS"
   local f a j; f="$1/$(python3 -c 'import time;print("%.6f"%time.time())').json"
   a="$DC_ACKS/$(basename "$f" .json)-$(basename "$0")-$$.json"
-  j="$(python3 -c 'import json,sys; j=json.loads(sys.argv[1]); j["ack"]=sys.argv[2]; print(json.dumps(j))' "$2" "$a")"
+  j="$(printf '%s' "$2" | python3 -c 'import json,sys; j=json.loads(sys.stdin.read()); j["ack"]=sys.argv[1]; print(json.dumps(j))' "$a")"
   dc_shape "$1" "$j" || return $?     # 3: the running bot would misread it; nothing written
   printf '%s\n' "$j" > "$f.part"
   mv "$f.part" "$f"
-  dc_taken "$f" || return 3
+  dc_taken "$f" || return $?
   dc_ack "$a"
 }
 # dc_help: print the header comment when asked. A fallback: each tool calls it

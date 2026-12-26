@@ -161,7 +161,7 @@ def _remember(root: pathlib.Path, name: str = "ada") -> None:
 def _installed(root: pathlib.Path, name: str = "ada") -> pathlib.Path:
     """A plist for bot NAME as install writes it, run from ROOT."""
     p = service.plist_path(name)
-    p.write_bytes(plistlib.dumps(service.job(name, python="/venv/libexec/session-phone",
+    p.write_bytes(plistlib.dumps(service.job(name, entry="/venv/bin/sessionphone",
                                              given={"SESSIONPHONE_ROOT": str(root)})))
     return p
 
@@ -252,7 +252,6 @@ def rig(monkeypatch, tmp_path, launchd, given_seat):
                  "SESSIONMAIL_SENDMAIL": "drop"}.items():
         monkeypatch.setenv(k, v)
     monkeypatch.setattr(service, "plist_path", lambda name=None: tmp_path / "job.plist")
-    monkeypatch.setattr(service, "named_python", lambda: "/venv/libexec/session-phone")
     monkeypatch.setattr(service, "ears_src", lambda: None)
     # this machine is mac, so the To (ada@mac.example.net) is on this host,
     # whatever host runs the suite: off it, the drop refuses the install

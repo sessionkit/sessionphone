@@ -258,6 +258,7 @@ def test_dry_run_after_the_move_still_changes_nothing(home, root):
     assert r.output.rstrip().endswith("dry run:  nothing was changed")
 
 
+@pytest.mark.needs_host  # the process table: the fence runs no ps
 def test_refuses_while_a_bot_runs_by_its_pid_file(home, root):
     with stand_in() as p:
         assert pidfile.write(root / "bot.pid", root, log=print, pid=p.pid)
@@ -282,6 +283,7 @@ def pid_check_off(monkeypatch):
     monkeypatch.setattr(pidfile, "started", started)
 
 
+@pytest.mark.needs_host  # the process table: the fence runs no ps
 def test_refuses_while_a_call_is_live(home, root, pid_check_off):
     """A live call: call-live.json written after its running bot started."""
     with stand_in() as p:
@@ -295,6 +297,7 @@ def test_refuses_while_a_call_is_live(home, root, pid_check_off):
     assert before == after
 
 
+@pytest.mark.needs_host  # the process table: the fence runs no ps
 def test_refuses_a_live_call_a_jobs_own_dc_live_names(home, root, tmp_path, pid_check_off):
     """The job's plist may move call-live.json (DC_LIVE): migrate reads it there."""
     live = tmp_path / "elsewhere-live.json"

@@ -25,6 +25,7 @@ import pathlib
 import sys
 
 import pytest
+from _short_dir import short_dir
 
 from sessionphone import seat, settings
 from sessionphone.bridge import bot, dc_env, seatmail
@@ -421,8 +422,7 @@ def test_the_words_of_a_box_that_cannot_be_made_name_what_it_is_for(drop, monkey
 def web_root():
     """A scratch root with a SHORT path (a Unix socket path is capped at 104 bytes)."""
     import shutil
-    import tempfile
-    d = pathlib.Path(tempfile.mkdtemp(prefix="spb-", dir="/tmp"))
+    d = short_dir("spb-")
     yield d
     shutil.rmtree(d, ignore_errors=True)
 
@@ -446,6 +446,7 @@ def _web_legs(drop, web_root, monkeypatch, tmp_path):
     return rc, out
 
 
+@pytest.mark.needs_localhost
 def test_web_legs_makes_the_seats_missing_box_at_start_and_a_turn_lands(drop, web_root, monkeypatch, tmp_path):
     from sessionphone.web import turns
     rc, out = _web_legs(drop, web_root, monkeypatch, tmp_path)

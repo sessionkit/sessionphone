@@ -348,6 +348,7 @@ def mlx_audio():
     srv.server_close()
 
 
+@pytest.mark.needs_localhost
 @pytest.mark.skipif(not shutil.which("curl"), reason="needs curl")
 def test_end_to_end_the_model_reaches_the_server(mlx_audio, tmp_path, logged):
     note = tmp_path / "note.wav"
@@ -357,6 +358,7 @@ def test_end_to_end_the_model_reaches_the_server(mlx_audio, tmp_path, logged):
     assert logged == []
 
 
+@pytest.mark.needs_localhost
 @pytest.mark.skipif(not shutil.which("curl"), reason="needs curl")
 def test_end_to_end_a_422_is_loud_not_silent(mlx_audio, tmp_path, logged, monkeypatch):
     # the server refuses whatever we send: the PHONE-110 repro, now with a log line

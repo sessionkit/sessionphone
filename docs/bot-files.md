@@ -48,7 +48,10 @@ its launchd job in the user's LaunchAgents. Never move or delete an old log. The
 - **The bot's job:**
   `~/Library/LaunchAgents/dev.sessionkit.phone.bot.AGENT.plist`. DC_*
   variables and sessionmail's mail-route settings set when you run `bot
-  install` are carried into it, and nothing else from that shell.
+  install` are carried into it, and nothing else from that shell. It runs
+  as an Interactive job (`ProcessType`), an app's priority, so a busy Mac
+  does not starve a live call. A job installed before that keeps launchd's
+  low default until `bot install` runs again.
 - **Keys:** a plain SQLite file under `accounts/`. The only protection is
   the 0700 directory and the login; see [the profile reference][profile]
   for what else lives in the account.

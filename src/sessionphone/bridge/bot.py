@@ -19,8 +19,9 @@ What it does:
 """
 # subprocess: no call here (every mail goes by seatmail's `message send`), but the test
 # rigs stub bot.subprocess.run, which is the shared module's run: keep the name.
-import atexit, concurrent.futures, dataclasses, json, os, pathlib, shlex, signal, subprocess, sys, threading, time, traceback, typing  # noqa: F401
+import atexit, concurrent.futures, dataclasses, functools, json, os, pathlib, shlex, signal, subprocess, sys, threading, time, traceback, typing  # noqa: F401
 import html.parser, re   # a long text the core cut: its html, read back as text
+import stat    # xdc_append: a file row's file is a regular file
 # when this process started, as near as it can know: a call of this bot can
 # be no older, so a call-live.json older than this was left by an earlier bot
 STARTED = time.time()
@@ -61,14 +62,19 @@ from sessionphone import voicemsg       # may a file go out as a voice message
 from sessionphone import imgtext        # the text on a posted image, fenced UNTRUSTED
 from sessionphone import media          # is the media pack here; calls refuse plainly without it
 from sessionphone.bridge import ack     # every job's yes or no; light, unlike calls
+from sessionphone.bridge import demo    # the demo profile: its own start, no seat; light too
 from sessionphone.bridge import attach  # a landed file: judged, saved, or recorded as not downloaded
 from sessionphone.bridge import listalert   # a list that refuses every send mails the owner
 from sessionphone.bridge import ownerkey    # an owner the key migration left unpinned mails the agent
+from sessionphone.bridge import nobody      # is an agent there to read a message?
 from sessionphone.bridge import pidfile     # bot.pid: how dc-live knows this bot runs
 from sessionphone.bridge import retract     # dc-delete: delete for everyone
 from sessionphone.bridge import seatmail   # agent-bound mail, signed by the bot's own seat
 from sessionphone.bridge import spool      # a mail that fails is kept and retried, not lost
 from sessionphone.bridge import stt     # voice note -> text; names its model
+from sessionphone.bridge import xdc_apps    # the app registry (DC_XDC_APPS); stdlib only
+from sessionphone.bridge import xdc_open    # which Session View he opened; stdlib only
+from sessionphone.bridge import approvals   # a signed answer to a request (DC_APPROVAL_CHECK); stdlib only
 
 HOME = pathlib.Path.home()
 from sessionphone.bridge import dc_env                  # >>> identity: who this bridge is
@@ -140,12 +146,14 @@ XDC_RT_IN = pathlib.Path(_xdc_rt_in).expanduser() if _xdc_rt_in else None
 def xdc_same_file(a, b) -> bool:
     """Do paths A and B name one file? Resolved (symlinks, `..`), and, when both
     exist, by inode too (a hard link, or another case on a case-blind disk).
-    Never raises: it runs at import, where an error would stop the bot."""
+    Never raises: it runs at import, where an error would stop the bot; an
+    OSError, a RuntimeError (a symlink loop) or a ValueError (a NUL in a path)
+    falls back to comparing os.path.abspath."""
     try:
         if a.resolve() == b.resolve():
             return True
         return a.exists() and b.exists() and os.path.samefile(a, b)
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError, ValueError):
         return os.path.abspath(a) == os.path.abspath(b)
 
 
@@ -174,6 +182,41 @@ def xdc_parse_match(spec):
 
 
 XDC_MATCH, XDC_MATCH_BAD = xdc_parse_match(dc_env.env("XDC_MATCH"))
+# DC_XDC_APPS=PATH: the app registry, [app.NAME] tables (bridge/xdc_apps.py).
+# Unset: no registry, and core is never asked which app an instance is. A
+# registered app this account shared goes to its row's box or file, not to
+# DC_XDC_IN or the agent's box. See xdc_app().
+_xdc_apps = dc_env.env("XDC_APPS")
+
+
+XDC_BOX_TIMEOUT_S = 2.0         # xdc_has_box runs on the event thread: a hung `message` costs this a box
+
+
+def xdc_has_box(name) -> bool:
+    """Is there a box NAME on this host? False only when sessionmail says there is none.
+    Asked on the event thread, so with a short timeout of its own, not seat's 15 s
+    page timeout; a `message` that hangs past it is no answer, and the box is taken to be there."""
+    return seat.has_box(os.environ, os.environ, name, timeout=XDC_BOX_TIMEOUT_S)
+
+
+def xdc_reserved() -> tuple:
+    """The files no registry row may name: ((label, path), ...). DC_XDC_RT_IN's
+    is its clash's when it was refused for naming DC_XDC_IN's file."""
+    rt = XDC_RT_IN if XDC_RT_IN is not None else XDC_RT_IN_CLASH
+    return tuple((label, p) for label, p in (("DC_XDC_IN", XDC_IN), ("DC_XDC_RT_IN", rt))
+                 if p is not None)
+
+
+XDC_APPS = xdc_apps.Registry(pathlib.Path(_xdc_apps).expanduser() if _xdc_apps else None,
+                             lambda m: log(m), xdc_parse_match, has_box=xdc_has_box,
+                             reserved=xdc_reserved(), same_file=xdc_same_file)
+XDC_INSTANCES = xdc_apps.Instances()
+XDC_DROP = object()             # xdc_app(): core could not say which app; the update is dropped
+XDC_LOOKUP = {"failed": 0}      # get_webxdc_info lookups that failed, this run
+XDC_BOXLESS = {"dropped": 0}    # a registered app's updates dropped: its box is missing, this run
+XDC_BOXLESS_LOG_S = 60.0        # the dropped line is said at most this often per box
+XDC_ROW_FILE = {"full": 0, "failed": 0}  # a file row's lines dropped at its cap / failed, this run
+XDC_ROW_FULL_LOG_S = 60.0       # the full line is said at most this often per file
 
 
 def xdc_is_tap(payload) -> bool:
@@ -183,10 +226,86 @@ def xdc_is_tap(payload) -> bool:
     setting is text: for string values that is a plain `==`; a non-string
     matches its Python spelling, so {"n": 1} matches n=1 and {"x": null}
     matches x=None."""
-    if not XDC_MATCH:
+    return xdc_matches(XDC_MATCH, payload)
+
+
+def xdc_matches(pairs, payload) -> bool:
+    """xdc_is_tap's rule for any PAIRS: no pairs, every payload; else a JSON
+    object with ANY listed key whose str() equals the value."""
+    if not pairs:
         return True
     return isinstance(payload, dict) and any(
-        str(payload.get(k)) == v for k, v in XDC_MATCH if k in payload)
+        str(payload.get(k)) == v for k, v in pairs if k in payload)
+
+
+def xdc_app(msg, mid):
+    """The registry Row for webxdc message MID, or None (not registered: the
+    default path), or XDC_DROP (core could not say which app it is).
+    With no registry, or no row, core is never asked. Only an instance this
+    account shared (isAppSender) is routed: another's app of the same name is not."""
+    if not XDC_APPS.rows():
+        return None
+    known = XDC_INSTANCES.get(mid)
+    if known is None:
+        try:
+            info = msg.get_webxdc_info()
+            name, ours = info["name"], info["isAppSender"]
+            if not isinstance(name, str) or not isinstance(ours, bool):
+                raise TypeError("name is not a string or isAppSender is not a bool")
+        except Exception as e:  # noqa: BLE001 - whatever fails, the update is dropped, never the bot
+            XDC_LOOKUP["failed"] += 1
+            say_once("xdc-lookup", f"XDC msg {mid}: core could not say which app this is "
+                                   f"({e.__class__.__name__}); the update is dropped "
+                                   f"(said once per run)")
+            return XDC_DROP
+        XDC_INSTANCES.put(mid, name, ours)
+        known = (name, ours)
+    name, ours = known
+    if not ours:
+        return None
+    return XDC_APPS.row(name)
+
+
+def xdc_opened(account, mid, at) -> None:
+    """He opened webxdc message MID at AT. When it is a Session View, whoever sent
+    it, in a listed chat of two, note it in xdc-open.json (bridge/xdc_open.py),
+    session or none. It asks the core, so XDC_OPENINGS's thread runs it, never
+    the event loop. Never raises."""
+    try:
+        msg = account.get_message_by_id(mid)
+        known = XDC_INSTANCES.get(mid)
+        if known is None:
+            info = msg.get_webxdc_info()
+            name, ours = info["name"], info["isAppSender"]
+            if not isinstance(name, str) or not isinstance(ours, bool):
+                raise TypeError("name is not a string or isAppSender is not a bool")
+            XDC_INSTANCES.put(mid, name, ours)
+        else:
+            name = known[0]
+        if not xdc_open.is_session_view(name):
+            return
+        chat_id = msg.get_snapshot().chat_id
+        if not chat_channel(account, chat_id).name:
+            return
+        if not demo.is_single(account.get_chat_by_id(chat_id).get_basic_snapshot()):
+            return
+        xdc_open.note_opened(xdc_open.path_beside(channels.channels_path()), chat_id, mid, at)
+    except Exception as e:  # noqa: BLE001 - a note, never a reason to stop the bot
+        say_every(("xdc-open", type(e).__name__), 60.0,
+                  f"XDC OPEN msg {mid}: not noted ({type(e).__name__}: {e}) (said once a minute)")
+
+
+XDC_OPENINGS = xdc_open.Openings(lambda account, mid, at: xdc_opened(account, mid, at))
+
+
+def xdc_row_mail(account, msg, row, mid, chat_id, who, body) -> None:
+    """A registered app's update, mailed to its row's box as the bot's own mail."""
+    if chat_id is None:
+        chat_id = msg.get_snapshot().chat_id
+    mail_in("webxdc", chat_id, row.name,
+            f"(tapped in the app) {who} {json.dumps(body)}".strip(),
+            kind="webxdc", channel=chat_channel(account, chat_id), to=row.mail,
+            headers={"X-Delta-Chat-App": row.name, "X-Delta-Chat-App-Msg-Id": str(mid)})
 
 
 def xdc_is_state(payload) -> bool:
@@ -225,10 +344,17 @@ def xdc_push(account, job) -> None:
     update as one JSON string plus a description, so summary is a field of that
     object, not an argument; openrpc WebxdcMessageInfo.summary is where it
     comes back. No summary, or an empty one: the update carries no summary
-    field at all."""
+    field at all.
+
+    The same for info, and there it matters more: the core writes a line into
+    the chat for every info it is given, an empty one too. That line is then
+    the chat's newest message, so the chat list shows no words for the chat,
+    and each update lifts the chat to the top."""
     mid = int(job["webxdc_update"])
     msg = account.get_message_by_id(mid)
-    update = {"payload": job["payload"], "info": job.get("info") or ""}
+    update = {"payload": job["payload"]}
+    if job.get("info"):
+        update["info"] = job["info"]
     if job.get("summary"):
         update["summary"] = job["summary"]
     xdc_remember(mid, job["payload"])
@@ -351,6 +477,11 @@ def xdc_feed_send(msg, mid: int, data: bytes) -> None:
     msg.send_webxdc_realtime_data(data)
 
 
+def live_call_devices() -> tuple[str, ...]:
+    """This bot's live call as ("call:ID",), from LIVE_FILE; () if none. Never raises."""
+    return xdc_feed.live_call_devices(LIVE_FILE)
+
+
 def xdc_feed_make(path, directory, sender=None) -> xdc_feed.XdcFeed:
     """The bot's feeds: bindings saved at PATH, heard log read in DIRECTORY,
     sends handed to SENDER (XDC_RT)."""
@@ -358,7 +489,8 @@ def xdc_feed_make(path, directory, sender=None) -> xdc_feed.XdcFeed:
         sender=XDC_RT if sender is None else sender, send=lambda m, mid, d: xdc_feed_send(m, mid, d),
         advertise=lambda m, mid: xdc_rt_advertise(m, mid), log=lambda m: log(m),
         path=path, directory=directory, agent=dc_env.AGENT, name=dc_env.AGENT_NAME,
-        allowed=xdc_feed.chats(dc_env.XDC_FEED_CHATS), max_feeds=dc_env.XDC_FEEDS_MAX)
+        allowed=xdc_feed.chats(dc_env.XDC_FEED_CHATS), max_feeds=dc_env.XDC_FEEDS_MAX,
+        calls=live_call_devices, view_gone=dc_env.XDC_FEED_VIEW_GONE_S)
 
 
 # the bindings sit beside the outbox, so each profile's bot has its own (chat ids are per account)
@@ -384,8 +516,10 @@ def xdc_feed_vet(account, mid: int, listing):
 
 def xdc_feed_job(account, job, listing) -> str:
     """{"webxdc_realtime_feed": N, "feed": "heard"} binds N; {..., "stop": true}
-    unbinds it. ON THE OUTBOX LOOP, which acks: a bind is validated and gated
-    (as webxdc_realtime is), then only a lock and a dict. -> the ack's detail."""
+    unbinds it. "view": PATH, beside "feed", is the lock a Session View holds: the
+    feed ends when nobody holds it. ON THE OUTBOX LOOP, which acks: a bind is
+    validated and gated (as webxdc_realtime is), then only a lock and a dict.
+    -> the ack's detail."""
     key = "webxdc_realtime_feed"
     ref = job["webxdc_realtime_feed"]
     if isinstance(ref, bool) or not (isinstance(ref, int) or (isinstance(ref, str) and channels.is_chat_id(ref))):
@@ -399,13 +533,15 @@ def xdc_feed_job(account, job, listing) -> str:
         return done
     if job.get("stop") not in (None, False):
         xdc_rt_refuse(key, f'"stop" must be true or false, not {json.dumps(job.get("stop"))}')
-    feed = job.get("feed", "heard")
+    feed, view = job.get("feed", "heard"), job.get("view")
+    if view is not None and not (isinstance(view, str) and os.path.isabs(view) and "\0" not in view):
+        xdc_rt_refuse(key, f'"view" must be the full path of a lock file, not {json.dumps(view)}')
     why = XDC_FEED.refusal()
     if why:
         xdc_rt_refuse(key, why)
     msg, chat_id = xdc_feed_vet(account, mid, listing)     # a no raises channels.Refused: the loop acks it
     try:
-        return XDC_FEED.bind(mid, chat_id, msg, feed)
+        return XDC_FEED.bind(mid, chat_id, msg, feed, view)
     except xdc_feed.Refused as e:
         xdc_rt_refuse(key, str(e))
 
@@ -1169,10 +1305,65 @@ def message_text(snap, ocr=True):
     return quote_block(snap) + text
 
 
+# DC_APPROVAL_CHECK=COMMAND: a signed answer to a request we sent as a file is
+# checked by it, and the chat is told. Unset: such a file is a file like any.
+def approval_env():
+    """The bot's environment with the folder of its `message` first on PATH: launchd's
+    PATH lacks ~/.local/bin, where the check and the `message verify` it asks are."""
+    exe = seatmail.MESSAGE or seatmail.resolve_message()
+    path = [os.path.dirname(exe)] if exe else []
+    return {**os.environ, "PATH": os.pathsep.join([*path, os.environ.get("PATH", os.defpath)])}
+
+
+APPROVALS = approvals.Desk(dc_env.env("APPROVAL_CHECK"), dc_env.path("APPROVALS", "approvals"), env=approval_env)
+
+
+def key_act(account, what, chat_id, mid, words):
+    """Do what KEYS asks in a chat: tick a key's message, take the tick off, or answer it.
+    By the outbound list, as every send is."""
+    gate(account, chat_id, channels.load(log=log), "approval")
+    if what == "say":
+        account.get_chat_by_id(chat_id).send_message(text=words, quoted_msg=mid)
+    else:
+        account.get_message_by_id(mid).send_reaction(*([approvals.TICK] if what == "tick" else []))
+
+
+KEYS = approvals.Keys(APPROVALS, log=log)
+
+
+def approval_in(account, mid, chat_id, info, snap, ocr=True):
+    """Judge a landed file that is his answer to a request: say it in the chat,
+    quoting the answer, and return the mail's header. {} for any other message,
+    and for a contact request (ocr=False), which is never answered.
+    The words go out by the outbound list, as every send does. Never raises: the
+    message is mailed whatever happens here."""
+    if not APPROVALS.on or not ocr or download_state(snap) != "Done":
+        return {}
+    try:
+        where = chat_id, getattr(info, "chat_type", None), bool(getattr(snap, "show_padlock", False))
+        verdict = APPROVALS.judge(getattr(snap, "file", None), *where)
+        if verdict is None:
+            if KEYS.took(mid, *where, getattr(snap, "text", None)):
+                log(f"KEY msg {mid} chat {chat_id}: a phone's approval key, kept")
+            return {}
+        if verdict.word == "no":
+            KEYS.doubt(chat_id)
+    except Exception as e:  # noqa: BLE001 - a fault here is never a yes, and never a lost message
+        log(f"APPROVAL msg {mid} chat {chat_id}: not judged ({type(e).__name__}: {e})")
+        return {"X-Delta-Chat-Approval": "unchecked"}
+    log(f"APPROVAL msg {mid} chat {chat_id}: {verdict.word}: {verdict.why}")
+    try:
+        gate(account, chat_id, channels.load(log=log), "approval")
+        account.get_chat_by_id(chat_id).send_message(text=verdict.text(), quoted_msg=mid)
+    except Exception as e:  # noqa: BLE001 - the mail still says it
+        log(f"APPROVAL msg {mid} chat {chat_id}: the chat was not told ({type(e).__name__}: {e})")
+    return {"X-Delta-Chat-Approval": f"{verdict.word}: {verdict.why}"}
+
+
 def mail_in(chat_name, chat_id, sender, text, msgid=None, in_reply_to=None,
             subject=None, reply_to=None, cc=None, supersedes=None, headers=None,
             call=None, kind=None, dc_msg_id=None, dc_sender=None, channel=None,
-            refusal=None):
+            refusal=None, to=None, keep=True):
     """Put an incoming chat message into the agent's mailbox.
     msgid: mint this Message-ID (a call's root); in_reply_to: thread under
     that id (a line said on a call); subject: replaces "sender: text";
@@ -1181,9 +1372,12 @@ def mail_in(chat_name, chat_id, sender, text, msgid=None, in_reply_to=None,
     contract_headers(); channel is chat_channel()'s answer, and it also picks
     the footer's reply hint. Left None, a header is not sent and the hint is
     the chat id, as before.
+    to: the box the mail goes to; None is dc_env.MAILTO (a registered app's row).
     Returns whether the mail went: True when the MTA accepted it, False when
     it was refused (a call turn logs which). refusal: a list; a
     refused send appends its error there, so a call turn can log the refusal.
+    keep: False for a mail that is no use late (a call's invite): a refused one
+    is logged and not retried.
 
     ONE TRANSPORT: every mail goes by seatmail, `message send`, as the bot's
     own seat, signed as seatmail.signing() rules (unsigned only on the mail
@@ -1246,7 +1440,7 @@ def mail_in(chat_name, chat_id, sender, text, msgid=None, in_reply_to=None,
         hdrs[k] = " ".join(str(v).split())
     # a call's PREVIEW is superseded by the next preview, and the last one by
     # the turn: the fleet's own Supersedes, so the newest mail is the truth
-    sent = seatmail.send(dc_env.MAILTO, subject, body, cc=cc or (), headers=hdrs,
+    sent = seatmail.send(to or dc_env.MAILTO, subject, body, cc=cc or (), headers=hdrs,
                          msgid=msgid, in_reply_to=in_reply_to, supersedes=supersedes)
     if sent.ok:
         log(f"bridged to mail: {subject}" + (f" {sent.id}" if sent.id else ""))
@@ -1254,6 +1448,8 @@ def mail_in(chat_name, chat_id, sender, text, msgid=None, in_reply_to=None,
         # a preview is superseded by the turn, which carries the whole text: a
         # late preview, after its turn, is only noise
         log(f"BRIDGE MAIL FAILED {sent.error}; a call preview, not kept: the turn carries the whole text")
+    elif not keep:
+        log(f"BRIDGE MAIL FAILED {sent.error}; not kept: it is no use late")
     else:
         # kept, not lost: the spool retries it by its kind. An M5 too: the spool
         # reads its box for its id before a retry, so it never lands twice
@@ -1284,6 +1480,20 @@ def say_once(key, line) -> bool:
     if key in _SAID_ONCE:
         return False
     _SAID_ONCE.add(key)
+    log(line)
+    return True
+
+
+_SAID_AT: dict = {}     # say_every: key -> time.monotonic() when it was last logged
+
+
+def say_every(key, every_s, line, now=None) -> bool:
+    """log(LINE) when KEY was not logged in the last EVERY_S seconds. -> whether it was logged."""
+    now = time.monotonic() if now is None else now
+    last = _SAID_AT.get(key)
+    if last is not None and now - last < every_s:
+        return False
+    _SAID_AT[key] = now
     log(line)
     return True
 
@@ -1577,12 +1787,7 @@ def xdc_in_write(mid, serial, payload, chat_id=None, info=None):
     counted as a failure. The file is made 0600: taps are the user's own
     words. A failed write is logged and the tap is lost; it is not mailed
     instead, because DC_XDC_IN promises its user that taps are never mail."""
-    rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "msg_id": mid,
-           "serial": serial, "payload": payload}
-    if isinstance(chat_id, int) and not isinstance(chat_id, bool):
-        rec["chat_id"] = chat_id
-    if isinstance(info, str) and info:
-        rec["info"] = info
+    rec = xdc_record(mid, serial, payload, chat_id, info)
     try:
         xdc_append(XDC_IN, rec)
     except OSError as e:
@@ -1591,16 +1796,87 @@ def xdc_in_write(mid, serial, payload, chat_id=None, info=None):
     log(f"XDC IN msg {mid} serial {serial} -> {XDC_IN}")
 
 
-def xdc_append(path, rec) -> None:
+def xdc_record(mid, serial, payload, chat_id=None, info=None) -> dict:
+    """The v1 line's record: ts, msg_id, serial, payload frozen; then chat_id
+    (an int, when known) and info (when the update has one)."""
+    rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "msg_id": mid,
+           "serial": serial, "payload": payload}
+    if isinstance(chat_id, int) and not isinstance(chat_id, bool):
+        rec["chat_id"] = chat_id
+    if isinstance(info, str) and info:
+        rec["info"] = info
+    return rec
+
+
+class XdcFull(OSError):
+    """xdc_append: the file is at its cap; nothing was written. SIZE is the
+    file's bytes at the look (None when the file was not looked at), LINE this
+    line's bytes."""
+
+    def __init__(self, msg, size=None, line=0):
+        super().__init__(msg)
+        self.size, self.line = size, line
+
+
+def xdc_row_write(row, mid, serial, payload, chat_id=None, info=None) -> None:
+    """A registered file row's update: one v1 line plus "app", appended to
+    row.file with O_NOFOLLOW (a symlink put there after the load is never
+    written through) and row.max_bytes as its cap. Never mails: a line at the
+    cap is dropped and counted, a failed write logged and lost."""
+    rec = xdc_record(mid, serial, payload, chat_id, info)
+    rec["app"] = row.name
+    try:
+        xdc_append(row.file, rec, nofollow=True, max_bytes=row.max_bytes)
+    except XdcFull as e:
+        XDC_ROW_FILE["full"] += 1
+        if e.size is None:
+            what = (f"a line of {e.line} bytes is over {row.file}'s cap of {row.max_bytes} "
+                    f"bytes by itself; ")
+        else:
+            what = (f"{row.file} is at its cap of {row.max_bytes} bytes "
+                    f"(it holds {e.size}, this line is {e.line}); ")
+        say_every(("xdc-row-full", str(row.file)), XDC_ROW_FULL_LOG_S,
+                  f"XDC APP {row.name}: {what}"
+                  f"msg {mid} serial {serial} dropped ({XDC_ROW_FILE['full']} this run; "
+                  f"said once a minute)")
+        return
+    except (OSError, ValueError) as e:
+        XDC_ROW_FILE["failed"] += 1
+        log(f"XDC APP {row.name} write to {row.file} FAILED, tap msg {mid} #{serial} lost: {e}")
+        return
+    log(f"XDC APP {row.name} msg {mid} serial {serial} -> {row.file}")
+
+
+def xdc_append(path, rec, *, nofollow=False, max_bytes=None) -> None:
     """Append REC to PATH as ONE JSON line: one os.write of the whole line on an
     O_APPEND fd (no buffered file object, which may split a large line across
     writes), so a reader tailing the file never sees half a record. The file is
     made 0600 and its directory 0700. Raises OSError, a short write included.
-    The writer of both DC_XDC_IN (taps) and DC_XDC_RT_IN (realtime data)."""
+    The writer of DC_XDC_IN (taps), DC_XDC_RT_IN (realtime data) and a file row's.
+    NOFOLLOW opens with O_NOFOLLOW: a symlink at PATH fails the open itself (no
+    check before it to race). It also opens non-blocking and writes only to a
+    regular file, by fstat of the open descriptor: a FIFO at PATH never hangs
+    the bot, with a reader or without. With MAX_BYTES, a line that would take
+    the file past it raises XdcFull and writes nothing; a line over the cap by
+    itself raises before any folder or file is made. With NOFOLLOW, a file
+    another uid owns raises OSError and is not written. The file's own folder
+    is made 0700 when missing; the folders above it by the umask."""
     line = (json.dumps(rec) + "\n").encode("utf-8")
+    if max_bytes is not None and len(line) > max_bytes:
+        raise XdcFull(f"{path}: a line of {len(line)} bytes is over its cap of {max_bytes} bytes",
+                      None, len(line))
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | ((os.O_NOFOLLOW | os.O_NONBLOCK) if nofollow else 0)
+    fd = os.open(path, flags, 0o600)
     try:
+        if nofollow or max_bytes is not None:
+            st = os.fstat(fd)
+            if nofollow and not stat.S_ISREG(st.st_mode):
+                raise OSError(f"{path} is not a regular file")
+            if nofollow and st.st_uid != os.geteuid():
+                raise OSError(f"{path} is owned by uid {st.st_uid}, not {os.geteuid()}")
+            if max_bytes is not None and st.st_size + len(line) > max_bytes:
+                raise XdcFull(f"{path} is at its cap of {max_bytes} bytes", st.st_size, len(line))
         wrote = os.write(fd, line)
     finally:
         os.close(fd)
@@ -1697,7 +1973,15 @@ def xdc_update(account, event):
             log(f"XDC STATE msg {mid} #{s}: a state update, not a tap; not written or mailed"
                 + ("" if PROFILE else f": {json.dumps(body)[:70]}"))
             continue
-        if not xdc_is_tap(body):
+        row = xdc_app(msg, mid)
+        if row is XDC_DROP:
+            continue
+        if row is not None:
+            if not xdc_matches(row.match, body):
+                log(f"XDC SKIP msg {mid} #{s}: not a tap by {row.name}'s match"
+                    + ("" if PROFILE else f": {json.dumps(body)[:70]}"))
+                continue
+        elif not xdc_is_tap(body):
             # Before the inbound gate, so on the public profile the payload is not
             # logged at all: a stranger's chat could put 70 chars of its own text in
             # bot.log. The private profile logs it as ever.
@@ -1717,6 +2001,18 @@ def xdc_update(account, event):
         log(f"XDC TAP msg {mid} #{s}: {json.dumps(body)[:90]}")
         if chat_id is None:
             chat_id = xdc_chat_id(msg, mid)
+        if row is not None and row.file is not None:   # a file row: its line, never mail or XDC_IN
+            xdc_row_write(row, mid, s, body, chat_id, who)
+            continue
+        if row is not None:             # a registered app: its box, never XDC_IN or the agent's
+            if XDC_APPS.box_missing(row):   # no box: dropped and counted, never sent elsewhere
+                XDC_BOXLESS["dropped"] += 1
+                say_every(("xdc-boxless", row.mail), XDC_BOXLESS_LOG_S,
+                          f"XDC msg {mid}: app {row.name}'s box {row.mail!r} is not on this host; "
+                          f"the update is dropped ({XDC_BOXLESS['dropped']} this run; said once a minute)")
+                continue
+            xdc_row_mail(account, msg, row, mid, chat_id, who, body)
+            continue
         if XDC_IN is not None:          # the file sink: a line, and no mail
             xdc_in_write(mid, s, body, chat_id, who)
             continue
@@ -1862,6 +2158,26 @@ def call_event_line(event):
             f"chat {getattr(event, 'chat_id', '?')} video={getattr(event, 'has_video', '?')}")
 
 
+# >>> nobody (bridge/nobody.py)
+def nobody_answers(account, chat_id, info, snap, who):
+    """A written message is in the agent's box. If no agent runs, its sender is
+    told so, once: a person in a chat of two, never a group or another bot. Off
+    the loop: the question takes a moment, and the next message must not wait."""
+    if not dc_env.NOBODY_LINE or getattr(info, "chat_type", None) not in approvals.SINGLE or getattr(snap, "is_bot", False):
+        return
+
+    def post(text):
+        v = channels.check(account, chat_id, log=log)
+        if not v:
+            log(f"REFUSED the no-agent line to chat {chat_id}: {v.reason}; nothing was posted")
+            return False
+        account.get_chat_by_id(chat_id).send_text(text)
+        return True
+    threading.Thread(target=nobody.answer, daemon=True,
+                     args=(chat_id, getattr(who, "address", None) or "", OUTBOX, post, log)).start()
+# <<< nobody
+
+
 # >>> premessage-hold: the held path (the constants are above message_text)
 def bridge_one(account, mid, chat_id, snap, route, ocr):
     """Mail one live message the way a whole message is mailed: a held
@@ -1879,9 +2195,11 @@ def bridge_one(account, mid, chat_id, snap, route, ocr):
     else:
         who = snap.sender.get_snapshot()
         log(f"RECV msg {mid} chat {chat_id} <{who.display_name}>: {(snap.text or '<no text>')[:70]}")
+        judged = approval_in(account, mid, chat_id, info, snap, ocr)
         mail_in(info.name, chat_id, who.display_name, message_text(snap, ocr=ocr),
                 kind="message", dc_msg_id=mid, dc_sender=getattr(who, "address", None),
-                channel=chat_channel(account, chat_id))
+                channel=chat_channel(account, chat_id), headers=judged)
+        nobody_answers(account, chat_id, info, snap, who)
     remember(mid)
     account.mark_seen_messages([account.get_message_by_id(mid)])
 
@@ -2213,17 +2531,23 @@ def handle_events(account):
         elif kind == EventType.WEBXDC_INSTANCE_DELETED:
             # a bound app msg is gone, so its feed stops (a lock and a dict)
             try:
+                XDC_INSTANCES.forget(int(event.msg_id))
                 XDC_FEED.instance_deleted(event.msg_id)
             except Exception as e:
                 log(f"webxdc instance deleted, msg {getattr(event, 'msg_id', '?')}: {e.__class__.__name__}: {e}")
         elif kind == EventType.WEBXDC_REALTIME_ADVERTISEMENT_RECEIVED:
             # the app joined; only a flag. The feed thread advertises
-            # back, at most once a minute per msg. No rpc on this loop.
+            # back, at most once a minute per msg. No rpc on this loop:
+            # which app it is, XDC_OPENINGS's own thread asks.
             try:
                 XDC_FEED.peer_advertised(event.msg_id)
             except Exception as e:
                 log(f"webxdc realtime advertisement, msg {getattr(event, 'msg_id', '?')}: "
                     f"{e.__class__.__name__}: {e}")
+            try:
+                XDC_OPENINGS.heard(account, event.msg_id, int(time.time()))
+            except Exception as e:
+                log(f"webxdc opening, msg {getattr(event, 'msg_id', '?')}: {e.__class__.__name__}: {e}")
         elif kind == EventType.WEBXDC_REALTIME_DATA:
             # data from an app this bot joined -> DC_XDC_RT_IN, never mail
             try:
@@ -2254,6 +2578,11 @@ def handle_events(account):
             calls.ended(event.msg_id)
         elif kind == EventType.INCOMING_CALL_ACCEPTED:
             log(f"IncomingCallAccepted msg {event.msg_id} from_this_device={getattr(event, 'from_this_device', '?')}")
+        elif calls is not None and kind in (EventType.MSG_DELIVERED, EventType.MSG_FAILED):
+            try:
+                calls.sent(account, kind == EventType.MSG_DELIVERED, event.chat_id, event.msg_id)
+            except Exception:  # noqa: BLE001 - a handler that fails is logged; the event loop goes on
+                log("send event handler failed:\n" + traceback.format_exc())
 
 
 def unseen_incoming(account):
@@ -2346,9 +2675,11 @@ def sweep(account):
                     account.mark_seen_messages([m])
                     continue
                 log(f"SWEEP chat {snap.chat_id} <{sender}>: {(snap.text or '<no text>')[:70]}")
+                judged = approval_in(account, m.id, snap.chat_id, info, snap, not request)
                 mail_in(info.name, snap.chat_id, sender, message_text(snap, ocr=not request),
                         kind="message", dc_msg_id=m.id, dc_sender=getattr(who, "address", None),
-                        channel=chat_channel(account, snap.chat_id))
+                        channel=chat_channel(account, snap.chat_id), headers=judged)
+                nobody_answers(account, snap.chat_id, info, snap, who)
                 account.mark_seen_messages([m])
             finally:
                 if not held:
@@ -2772,7 +3103,47 @@ def bot_flag_off(account):
 # <<< bot-flag
 
 
+# >>> agent-mark: the VoiceMode app shows a contact as an agent when its status
+# line starts with these words (its AgentMark.saysAgent). The bot sees to it
+# at its start; an owner's own line stays, under them.
+AGENT_MARK = "Agent on VoiceMode"
+
+
+def says_agent(status) -> bool:
+    """The app's rule: after leading white space STATUS starts with AGENT_MARK,
+    in any case, and no letter or digit follows the words. None is False."""
+    text = (status or "").lstrip()
+    n = len(AGENT_MARK)
+    return text[:n].lower() == AGENT_MARK.lower() and not text[n:n + 1].isalnum()
+
+
+def agent_mark(account) -> bool:
+    """Make the account's status (core's selfstatus) start with AGENT_MARK.
+    -> True if it was written. A failure is logged; the bot runs on."""
+    try:
+        status = account.get_config("selfstatus")
+        if says_agent(status):
+            return False
+        own = (status or "").strip()
+        new = f"{AGENT_MARK}\n{own}" if own else AGENT_MARK
+        account.set_config("selfstatus", new)
+    except Exception as e:  # noqa: BLE001 - a config call never stops the bot
+        log(f"WARNING: agent mark: the status was not set ({type(e).__name__}: {e})")
+        return False
+    first = new.split("\n", 1)[0]
+    log(f"agent mark: the status now starts {first!r}")
+    return True
+# <<< agent-mark
+
+
 def main():
+    # >>> demo-profile: DC_PROFILE=demo is the profile any stranger may chat
+    # with and ring. It has no seat, so none of the start below is its own: it
+    # is handed over here, before any check, mail or outbox (bridge/demo.py).
+    # This module is passed in, not imported there: under launchd it is __main__.
+    if demo.is_demo(PROFILE):
+        return demo.main(sys.modules[__name__])
+    # <<< demo-profile
     # FIRST: the mail host in sessionmail's full order, its mail.json included
     # (dc_env's import took the environment only), so every address and id
     # below is built on the host sessionmail itself will use
@@ -2853,6 +3224,7 @@ def main():
         clear_stale_live()
         stop_on_sigterm()
         # <<< stale-live
+        agent_mark(account)         # agent-mark: before start_io, so the first message carries it
         bot_flag_off(account)       # bot-flag: before start_io, so no stranger is auto-accepted
         core_limit(account)     # download-policy point A: before IO, so core fetches by it from the first message
         account.start_io()
@@ -2897,6 +3269,7 @@ def main():
                f"calls {'on' if CALLS else 'off'}, inbound only from listed chats)" if PROFILE else ""))
         log(f"webxdc taps -> {XDC_IN if XDC_IN is not None else 'mail'}"
             + (f", only {','.join(f'{k}={v}' for k, v in XDC_MATCH)}" if XDC_MATCH else ""))
+        XDC_APPS.rows()                 # a set registry's load or refusal, in the start log
         for item in XDC_MATCH_BAD:
             log(f"DC_XDC_MATCH item {item!r} ignored: not key=value")
         if XDC_RT_IN_CLASH is not None:
@@ -2937,6 +3310,8 @@ def main():
 
         t = threading.Thread(target=handle_events, args=(account,), daemon=True)
         t.start()
+        if APPROVALS.on:    # asks whether a phone's key counts; NOT in alive_or_exit
+            threading.Thread(target=KEYS.loop, args=(functools.partial(key_act, account),), daemon=True).start()
         xdc_feed_start(account, watch.refresh())   # the heard feed; NOT in alive_or_exit
         dog = Watchdog(account)     # offline too long: exit non-zero
 
@@ -2957,8 +3332,16 @@ def main():
                 # did not answer.
                 job, done = {}, None    # a job that will not parse names no ack
                 # <<< send-ack
+                # locked while at work: a tool that gives up cannot withdraw it
+                # then, and one already withdrawn is never sent
+                taken = jobs.take(f)
+                if taken is None:
+                    if f.exists():      # else gone: withdrawn. A job left here blocks the next start once stale
+                        say_once(("job-left", f.name), f"JOB LEFT in the outbox, not sent: {f.name} "
+                                 "is locked by its writer, or cannot be opened")
+                    continue
                 try:
-                    job = json.loads(f.read_text())
+                    job = json.loads(taken.read())
                     if any(k in job for k in CALL_JOB_KEYS):
                         # one gate for every call job: calls off, or no media pack
                         why = calls_refusal(starts="hangup" not in job)
@@ -3101,8 +3484,13 @@ def main():
                         # preview.
                         # A plain file's call stays exactly as it was: no viewtype.
                         extra = {"viewtype": ViewType.VOICE} if voice else {}
+                        # a signed mail may be a request he answers by signing: our copy is
+                        # what is sent, so what he is shown is what his answer is held to
+                        kept = APPROVALS.keep(path, cid)
+                        if kept:
+                            KEYS.asked(cid)
                         sent = chat.send_message(text=job.get("text") or None, html=job.get("html") or None,
-                                                 file=str(path), filename=path.name, **extra)
+                                                 file=str(kept or path), filename=path.name, **extra)
                         if voice:
                             log(f"SENT VOICE to chat {cid}: {path.name} "
                                 f"({path.stat().st_size} bytes) msg {sent.id}")
@@ -3140,6 +3528,10 @@ def main():
                             msgs = chat.get_messages()
                             msg = msgs[-1]
                             job["msg_id"] = msg.id
+                        if KEYS.holds(msg.id):
+                            refuse(f"REFUSED react to msg {msg.id}: it is a phone's approval key",
+                                   f"REFUSED: message {msg.id} is a phone's approval key, and a reaction "
+                                   "there says whether the key counts; nothing was sent.")
                         msg.send_reaction(job["reaction"])
                         log(f"REACTED {job['reaction']} to msg {job['msg_id']}")
                         done = f"reacted {job['reaction']} to msg {job['msg_id']}"
@@ -3242,6 +3634,7 @@ def main():
                     # <<< send-ack
                 finally:
                     f.unlink(missing_ok=True)
+                    taken.close()
             alive_or_exit(t, dog)
             time.sleep(1)
 

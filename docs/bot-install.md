@@ -67,7 +67,7 @@ caller you, is [Call hearing][hearing].
   a `repair:`. The other `starting plain:` lines have none, so do not
   invent one: tell the user the line as it stands. `held by ...; that one
   does` means another session holds the seat and hears the box;
-  `macOS-only for now` and `could not check` say why this session cannot.
+  `could not check` says why this session cannot.
   `bot install --hear-here` lets this session hear it until the session
   ends; only run it when the user asks. If a `default:` line follows (`no
   seat owns box <agent>`), tell the user that line too: the bot took the
@@ -87,6 +87,14 @@ caller you, is [Call hearing][hearing].
 - `sessionphone bot install` runs the bot as this user's launchd job, now
   and at every login. `sessionphone bot status` should say `running: pid
   N`. If it doesn't, read its `last:` line, the log's last line.
+- The job runs `sessionphone bot run NAME`, through the `sessionphone`
+  entry in uv's bin folder (else the one in this install's own `bin/`).
+  uv writes that file again whenever it rebuilds the tool folder. `bot run`
+  then becomes the bot as `<tool folder>/libexec/session-phone`, a link to
+  the folder's Python that it makes again when it is missing, so `ps` shows
+  `session-phone`. A job an older sessionphone wrote ran that link itself,
+  and a uv rebuild that dropped it left the bot unable to restart: run
+  `sessionphone bot install` once to rewrite it.
 - It refuses (exit 2, naming the file) when nobody may ring the bot: no
   address in `callers.txt`. There are two ways forward. Run `sessionphone
   link` and let the user scan the invite (the first to join becomes the

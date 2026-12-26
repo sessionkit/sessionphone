@@ -124,6 +124,8 @@ CALL_MAILS = {
     "a preview": {"msgid": "call-prev-12-1@host", "in_reply_to": "call-12-1@host",
                   "subject": "Alice (preview): hi", "supersedes": "prev-0@host",
                   "headers": {"X-Call-Preview": "1.1"}},
+    "never connected": {"in_reply_to": "call-12-1@host",
+                        "subject": "NEVER CONNECTED Alice: ended 38 s after the accept"},
     "the transcript": {"in_reply_to": "call-12-1@host", "subject": "TRANSCRIPT 3 lines, 2 min"},
 }
 

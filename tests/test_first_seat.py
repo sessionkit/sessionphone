@@ -21,12 +21,15 @@ import pathlib
 import plistlib
 import re
 import shlex
+import shutil
 import socket
 import stat
 import subprocess
+import sys
 
 import pytest
 from _kit_log import kit_log, root_log
+from _short_dir import short_dir
 from click.testing import CliRunner
 
 from sessionphone import seat, service, settings
@@ -49,7 +52,7 @@ NOT_MINTED = ("message seat agent: REFUSED - no key home /h/.sessionmail/seat-ke
 # sessionmail does: with SESSIONMAIL_REQUIRE_SIGNATURE=1 and no usable key
 # (CLAUDE_SESSION_PUB not a file, or CLAUDE_SESSION_AGENT_SOCK not a live
 # socket) it refuses, kind identity, exit 2, and sends nothing.
-FAKE_MESSAGE = r'''#!/usr/bin/env python3
+FAKE_MESSAGE = r'''#!PYTHON
 import json, os, pathlib, socket, stat, sys
 d = pathlib.Path(__file__).resolve().parent.parent / "fake-message"   # beside fake-bin/
 a = sys.argv[1:]
@@ -112,7 +115,7 @@ class Fake:
         self.bin = root / "fake-bin"
         self.bin.mkdir()
         self.exe = self.bin / "message"
-        self.exe.write_text(FAKE_MESSAGE.replace("PROBE", repr(seatmail.PROBE_ARGS), 1))
+        self.exe.write_text(FAKE_MESSAGE.replace("PYTHON", sys.executable, 1).replace("PROBE", repr(seatmail.PROBE_ARGS), 1))
         self.exe.chmod(0o755)
         self.pub, self.sock = pub, sock
         self.answers = {
@@ -177,7 +180,6 @@ def rig(monkeypatch, tmp_path, launchd):
     monkeypatch.setenv("SESSIONPHONE_ROOT", str(root))
     monkeypatch.setattr(service.paths, "ensure_private", lambda *a, **k: None)
     monkeypatch.setattr(service, "plist_path", lambda name=None: tmp_path / "job.plist")
-    monkeypatch.setattr(service, "named_python", lambda: "/venv/libexec/session-phone")
     monkeypatch.setattr(service, "ears_src", lambda: None)
     monkeypatch.setattr(dc_env.socket, "gethostname", lambda: "stranger.local")
     keys = tmp_path / "seat-keys" / "claude-chat"
@@ -963,9 +965,8 @@ def test_t16_a_send_with_no_usable_key_is_refused_and_never_retried_unsigned(rig
 def test_t16_the_fake_signs_with_a_live_agent_so_the_refusal_is_the_key(rig):
     """The control: a live socket and a real pub file do send. So the refusals
     above are the key's, not a fake that always refuses."""
-    short = pathlib.Path("/tmp") / f"sp-{os.getpid()}.sock"
-    if short.exists():
-        short.unlink()
+    d = short_dir("sp-")
+    short = d / "s.sock"
     s = _listening(short)
     try:
         env = {"PATH": os.environ["PATH"], "DC_MESSAGE": str(rig.exe),
@@ -974,7 +975,7 @@ def test_t16_the_fake_signs_with_a_live_agent_so_the_refusal_is_the_key(rig):
         assert seatmail.send("claude@stranger", "hi", "body", environ=env).ok
     finally:
         s.close()
-        short.unlink()
+        shutil.rmtree(d, ignore_errors=True)
 
 
 def test_t16_a_failed_agent_install_sets_no_signer(rig):

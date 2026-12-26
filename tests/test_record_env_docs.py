@@ -92,7 +92,7 @@ def test_the_launchd_job_carries_no_ears_setting(monkeypatch, tmp_path):
     monkeypatch.setenv("EARS_RECORD_NOTICE", "0")
     monkeypatch.setenv("EARS_CONF", str(tmp_path / "ears.json"))
     monkeypatch.setenv("DC_PLANTED", "x")   # a control: a DC_* IS carried
-    env = service.job("agent", python="/usr/bin/python3")["EnvironmentVariables"]
+    env = service.job("agent", entry="/usr/bin/python3")["EnvironmentVariables"]
     assert env.get("DC_PLANTED") == "x"
     assert not [k for k in env if k.startswith("EARS_")]
 

@@ -291,9 +291,9 @@ class _Replies:
 
 def test_dc_say_into_a_live_call_counts_as_a_reply_before_it_is_spoken(monkeypatch):
     order = []
-    s = types.SimpleNamespace(chat_id=12, pc=object(), replied=lambda via: None,
+    s = types.SimpleNamespace(chat_id=12, msg_id=7, pc=object(), replied=lambda via: None,
                               speak=lambda *a, **k: order.append("speak"))
-    loop = types.SimpleNamespace(call_soon_threadsafe=lambda fn, *a: order.append(("replied",) + a))
+    loop = types.SimpleNamespace(call_soon_threadsafe=lambda fn, *a, context: order.append(("replied",) + a))
     mgr = types.SimpleNamespace(live_session=lambda c: s, loop=loop)   # PHONE-297: THE live call
     monkeypatch.setattr(calls.asyncio, "run_coroutine_threadsafe", lambda coro, lp: coro)
     futs = calls.CallManager.speak_if_live(mgr, 12, "on it")
@@ -306,10 +306,11 @@ def test_dc_say_into_a_live_call_counts_as_a_reply_before_it_is_spoken(monkeypat
 def test_mail_into_a_live_call_counts_as_a_reply(monkeypatch, tmp_path):
     vias = []
     s = object.__new__(calls.CallSession)
-    s.pc, s.root_id, s.chat_id = object(), "call-12-1789@example.org", 12
+    s.pc, s.root_id, s.chat_id, s.msg_id = object(), "call-12-1789@example.org", 12, 7
     s.account = None
     s.speak = lambda *a, **k: None
-    loop = types.SimpleNamespace(call_soon_threadsafe=lambda fn, via: vias.append((fn, via)))
+    loop = types.SimpleNamespace(call_soon_threadsafe=lambda fn, via, context: vias.append(
+        (fn.__func__, via, context[calls._call_ctx])))
     lg = object.__new__(calls.MailLeg)
     lg.manager = types.SimpleNamespace(sessions={1: s}, loop=loop)
     lg.seen = lambda f: None
@@ -322,7 +323,7 @@ def test_mail_into_a_live_call_counts_as_a_reply(monkeypatch, tmp_path):
     m.write_text("From: Alice <alice@example.org>\nTo: carol-chat@example.org\nSubject: re\n"
                  "In-Reply-To: <call-12-1789@example.org>\n\nOn it.\n")
     lg.one(m)
-    assert [(fn.__func__, via) for fn, via in vias] == [(calls.CallSession.replied, "mail")]
+    assert vias == [(calls.CallSession.replied, "mail", 7)]     # and it logs as this call
 
 
 def test_the_bridges_own_mail_is_not_a_reply(monkeypatch, tmp_path):

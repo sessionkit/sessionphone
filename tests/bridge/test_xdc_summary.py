@@ -74,16 +74,31 @@ def test_summary_reaches_send_webxdc_status_update(fresh):
     acct, (update, descr) = _push({"webxdc_update": 844, "payload": {"a": 1},
                                    "summary": "ears on · mouth default"})
     assert acct.asked == [844]
-    assert update == {"payload": {"a": 1}, "info": "", "summary": "ears on · mouth default"}
+    assert update == {"payload": {"a": 1}, "summary": "ears on · mouth default"}
     assert descr == ""
 
 
-def test_no_summary_is_the_update_it_always_was(fresh):
-    """Absent summary: the exact dict the bridge sent before gap 3."""
+def test_no_summary_is_the_payload_alone(fresh):
+    """Absent summary: the payload and nothing beside it."""
     _, (update, descr) = _push({"webxdc_update": "844", "payload": {"a": 1}})
-    assert update == {"payload": {"a": 1}, "info": ""}
+    assert update == {"payload": {"a": 1}}
     assert "summary" not in update
     assert descr == ""
+
+
+@pytest.mark.parametrize("job", [{}, {"info": ""}, {"info": None}])
+def test_no_info_is_left_out(fresh, job):
+    """The core lays a line in the chat for an info of "" too: an empty newest
+    message, laid again at each step of a Session View."""
+    _, (update, descr) = _push({"webxdc_update": 844, "payload": {"a": 1}, **job})
+    assert update == {"payload": {"a": 1}}
+    assert descr == ""
+
+
+def test_info_reaches_the_chat(fresh):
+    _, (update, descr) = _push({"webxdc_update": 844, "payload": {"a": 1}, "info": "Luke joined"})
+    assert update == {"payload": {"a": 1}, "info": "Luke joined"}
+    assert descr == "Luke joined"
 
 
 @pytest.mark.parametrize("empty", ["", None])
@@ -255,5 +270,5 @@ def test_script_job_through_the_bridge_end_to_end(tmp_path, fresh):
     assert b.acct.asked == [844]
     [(update, descr)] = b.acct.msg.sent
     assert update["summary"] == "ears off"
-    assert update == {"payload": {"a": 1}, "info": "", "summary": "ears off"}
+    assert update == {"payload": {"a": 1}, "summary": "ears off"}
     assert descr == ""

@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# dc-xdc-update [--profile public] MSG_ID PAYLOAD_JSON [INFO...] - push a status
+# dc-xdc-update [--profile public] MSG_ID PAYLOAD_JSON|- [INFO...] - push a status
 # update into a webxdc mini-app the bot sent earlier (MSG_ID is in the bot
 # log: "SENT FILE ... msg N"). Everyone with it open sees it live; it replays
 # on reopen. INFO shows as an info line in the chat: leave it off for bulk.
+# PAYLOAD_JSON of exactly "-" reads the payload from stdin: an argument can be
+# read by other accounts on the host while the process lives, stdin cannot.
 # DC_XDC_SUMMARY: short text shown beside the app icon in the chat (the
 # webxdc spec's "summary"), so the app's state shows without opening it.
 # Unset or empty: the job carries no summary, as before.
@@ -21,5 +23,9 @@ PROFILE=""; if [ "${1:-}" = "--profile" ]; then PROFILE="${2:-}"; shift 2; fi
 MSG="$1"; PAYLOAD="$2"; shift 2
 OUT="$(dc_outbox "$PROFILE")" || exit 2
 dc_precheck msg "$MSG" "" "$PROFILE" || exit $?
-dc_job "$OUT" "$(python3 -c 'import json,os,sys;j={"webxdc_update":int(sys.argv[1]),"payload":json.loads(sys.argv[2])};i=" ".join(sys.argv[3:]);j.update({"info":i} if i else {});sm=os.environ.get("DC_XDC_SUMMARY","");j.update({"summary":sm} if sm else {});print(json.dumps(j))' "$MSG" "$PAYLOAD" "$@")"
+PY='import json,os,sys;j={"webxdc_update":int(sys.argv[1]),"payload":json.loads(sys.stdin.read())};i=" ".join(sys.argv[2:]);j.update({"info":i} if i else {});sm=os.environ.get("DC_XDC_SUMMARY","");j.update({"summary":sm} if sm else {});print(json.dumps(j))'
+# "-": the payload is all of stdin; either way python reads it on stdin, never as an argument
+if [ "$PAYLOAD" = "-" ]; then JOB="$(python3 -c "$PY" "$MSG" "$@")"
+else JOB="$(printf '%s' "$PAYLOAD" | python3 -c "$PY" "$MSG" "$@")"; fi
+dc_job "$OUT" "$JOB"
 echo "dc-xdc-update: $DC_DONE${PROFILE:+ on profile $PROFILE}"

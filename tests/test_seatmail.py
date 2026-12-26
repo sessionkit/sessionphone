@@ -212,6 +212,18 @@ def test_an_m5_refusal_is_spooled(fake_message, monkeypatch, undelivered_in_tmp,
     assert not [ln for ln in logged if "not kept" in ln]
 
 
+def test_a_refused_mail_that_is_no_use_late_is_not_spooled(fake_message, monkeypatch, undelivered_in_tmp):
+    """A call's invite tried again tomorrow would wake a seat for a call that is over."""
+    logged = []
+    monkeypatch.setattr(bot, "log", logged.append)
+    fake_message.answer((2, {"sent": "no", "kind": "mta", "message": "refused"}))
+    assert bot.mail_in("Team", 12, "call", "come in", in_reply_to="call-12-1@host", to="alice", keep=False) is False
+    assert bot.SPOOL.counts() == (0, 0)
+    assert not [p for p in undelivered_in_tmp.rglob("*") if p.is_file()]
+    (line,) = logged
+    assert line.startswith("BRIDGE MAIL FAILED ") and line.endswith("; not kept: it is no use late")
+
+
 def test_a_refused_call_preview_is_not_spooled(fake_message, monkeypatch, undelivered_in_tmp):
     """A preview (X-Call-Preview) is superseded by the turn, which carries the
     whole text: a refused one is logged, not kept (PHONE-249 foreman ruling 1)."""
@@ -353,7 +365,7 @@ def test_args_takes_an_id_bare_or_wrapped():
 def test_the_call_ids_are_minted_at_the_id_host_not_dc_host():
     src = (REPO / "src/sessionphone/bridge/calls.py").read_text()
     assert "@{dc_env.HOST}" not in src
-    assert src.count("@{seatmail.id_host()}") == 3                 # the root, the turn, the preview
+    assert src.count("@{seatmail.id_host()}") == 4     # the root, the turn, the preview; a guest named with no host
     web = (REPO / "src/sessionphone/web/turns.py").read_text()
     assert "ids = seatmail.id_host()" in web
 

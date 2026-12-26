@@ -81,6 +81,7 @@ def _setup(*args):
 def _block(output):
     """The `probing` line and the `hearing:` block that ends setup's output."""
     lines = output.splitlines()
+    assert lines.pop().startswith("next:    sessionphone link, "), output    # nobody is linked yet
     i = next(i for i, ln in enumerate(lines) if ln.startswith("hearing:"))
     return lines[i - 1], lines[i:]
 
@@ -95,7 +96,7 @@ def test_setup_probes_the_default_before_the_link_and_names_voicemode(setup_rig)
     probing, block = _block(r.output)
     assert probing == f"probing {DEFAULT} (read-only)"
     assert r.output.index("INVITE:") < r.output.index("box:") < r.output.index("probing")
-    assert r.output.splitlines()[-len(block):] == block            # the hearing block ends it
+    assert r.output.splitlines()[-len(block) - 1:-1] == block      # then only the `next:` line
     text = _flat(block)
     assert block[0].startswith("hearing:   NO. Checked before the phone is linked.")
     assert DEFAULT in text and "the default" in text and "curl rc=7" in text

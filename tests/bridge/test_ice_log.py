@@ -8,8 +8,9 @@ no line may carry an IP address or a port.
 
 A fake peer connection (a pyee AsyncIOEventEmitter, aiortc's own base) is
 stepped through the states. One test connects two REAL aiortc peer
-connections over loopback, so the private aioice read is proven against the
-pinned aioice, not against a fake of it.
+connections over loopback (127.0.0.1 alone: the test says why), so the
+private aioice read is proven against the pinned aioice, not against a fake
+of it.
 """
 import asyncio
 import re
@@ -197,10 +198,16 @@ def test_build_pc_registers_the_ice_watch(monkeypatch):
 
 # ---- the real thing: two aiortc peer connections over loopback ----
 
-def test_a_real_loopback_call_logs_a_host_pair_and_no_address(logs):
+def test_a_real_loopback_call_logs_a_host_pair_and_no_address(logs, monkeypatch):
     """The private read against the pinned aioice: host candidates only (no
-    ICE servers, so no STUN or TURN traffic leaves the machine)."""
+    ICE servers, so no STUN or TURN traffic leaves the machine), and only
+    127.0.0.1's. aioice leaves loopback out of its host addresses, so left to
+    itself this call ran over the machine's LAN and tunnel addresses, and
+    where a host drops those checks it failed by chance (on one machine: 12 of 30)."""
+    import aioice.ice
     from aiortc import RTCConfiguration, RTCPeerConnection
+
+    monkeypatch.setattr(aioice.ice, "get_host_addresses", lambda use_ipv4, use_ipv6: ["127.0.0.1"])
 
     async def go():
         cfg = RTCConfiguration(iceServers=[])
@@ -223,6 +230,6 @@ def test_a_real_loopback_call_logs_a_host_pair_and_no_address(logs):
     state = asyncio.run(go())
     assert state == "completed", logs
     assert "CALL ice pair local=host remote=host" in logs
-    assert re.fullmatch(r"CALL ice gathering complete: local host=[1-9]\d* srflx=0 relay=0",
-                        next(m for m in logs if m.startswith("CALL ice gathering complete"))), logs
+    assert next(m for m in logs if m.startswith("CALL ice gathering complete")) == (
+        "CALL ice gathering complete: local host=1 srflx=0 relay=0"), logs     # the one loopback candidate
     _no_address(logs)

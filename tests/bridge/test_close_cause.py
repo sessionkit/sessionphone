@@ -117,6 +117,7 @@ class _Pair:
 
     def __init__(self):
         self.protocol = types.SimpleNamespace(request=self._request)
+        self.stats = aioice.ice.CandidatePairStats(local_candidate=None, remote_candidate=None)
 
     async def _request(self, *a, **k):
         raise aioice.stun.TransactionError()

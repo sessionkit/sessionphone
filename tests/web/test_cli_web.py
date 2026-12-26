@@ -61,7 +61,7 @@ def test_web_refuses_a_public_bind(tmp_path):
 
 
 def test_web_refuses_a_tailnet_bind_without_tls(tmp_path):
-    r = CliRunner().invoke(cli.main, ["web", "--root", str(tmp_path), "--host", "100.95.47.50"])
+    r = CliRunner().invoke(cli.main, ["web", "--root", str(tmp_path), "--host", "100.64.0.7"])
     assert r.exit_code == 2 and "--tls" in r.output
 
 

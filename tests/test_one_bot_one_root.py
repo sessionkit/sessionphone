@@ -72,7 +72,6 @@ def rig(monkeypatch, tmp_path, launchd, given_seat):
     root = tmp_path / "root"
     root.mkdir(mode=0o700)
     monkeypatch.setenv("SESSIONPHONE_ROOT", str(root))
-    monkeypatch.setattr(service, "named_python", lambda: "/venv/libexec/session-phone")
     monkeypatch.setattr(dc_env.socket, "getfqdn", lambda: "mac.example.net")
     callers = tmp_path / "callers.txt"
     callers.write_text(f"{OWNER}\n")

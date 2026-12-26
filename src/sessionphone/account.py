@@ -21,7 +21,7 @@ from typing import Any
 from deltachat_rpc_client import Account, DeltaChat, Rpc
 
 from sessionphone import channels, keygate, paths
-from sessionphone.bridge import dc_env
+from sessionphone.bridge import dc_env, demo, demoroad
 from sessionphone.paths import NotConfigured
 
 FIRST_LOOK_S = 30.0     # setup waits this long at most for its first look at the relay's mailbox
@@ -93,6 +93,67 @@ def _open(create: bool = False) -> Iterator[Account]:
         yield account
 
 
+class FlagOn(Exception):
+    """The account may still have its bot flag on: it does not go online."""
+
+
+FLAG_OFF_HEAD = "NOTICE: turned the account's bot flag OFF (it was on)."
+# What follows the head is the bot's own line's, word for word (bridge/bot.py,
+# bot_flag_off): an agent's account, where a held request reaches the agent.
+FLAG_OFF_NOTICE = (
+    FLAG_OFF_HEAD + " A stranger's first "
+    "message is now held as a contact request, flagged, instead of reaching the "
+    "agent as an ordinary message. Strangers and groups this account already "
+    "accepted stay accepted. Chat apps no longer show this account as a bot."
+)
+# The demo's root has no agent, and the demo takes a stranger's 1:1 chat
+# itself (bridge/demo.py), so its line says the demo's own consequence.
+FLAG_OFF_NOTICE_DEMO = (
+    FLAG_OFF_HEAD + " A chat is accepted here by the demo itself, 1:1 only; "
+    "with the flag on, core accepted every contact request by itself, a group's "
+    "too. Chat apps no longer show this account as a bot."
+)
+
+
+def flag_off_first(account: Account) -> bool:
+    """On every root, before the account goes online: turn its bot flag off.
+    A start refused before its wipe, or killed between the wipe and settle
+    (the demo's), or an older setup, leaves it on, and with it on core
+    accepts every contact request by itself, a group's too. Raises FlagOn
+    when it may still be on.
+
+    Returns True, after saying the notice once on stderr, when it found the
+    flag on and turned it off; False when it was off or unset. The notice is
+    FLAG_OFF_NOTICE, and on the demo's root FLAG_OFF_NOTICE_DEMO: no agent is
+    there, and the demo accepts a 1:1 chat itself. The bot's own line in
+    bot.log is then not written, since the bot finds the flag off."""
+    try:
+        was_on = str(account.get_config("bot") or "").strip() == "1"
+    except Exception:  # noqa: BLE001 - a read that fails counts as not on
+        was_on = False
+    still = demo.flag_off(account)
+    if still:
+        raise FlagOn(f"the account's bot flag may still be on ({still}), and with it on "
+                     f"core accepts every contact request by itself: not going online")
+    if was_on:
+        on_demo = demo.is_demo(dc_env.profile())
+        print(FLAG_OFF_NOTICE_DEMO if on_demo else FLAG_OFF_NOTICE, file=sys.stderr)
+    return was_on
+
+
+def road_first(account: Account, relay_qr: str | None = None) -> None:
+    """On the demo's root, before the account goes online: core's every
+    connection by the demo's gate (bridge/demoroad.py). Raises
+    demoroad.NoRoad with no gate there. An account still to be made needs
+    the QR of the gate's relay: with none, core tries relays the gate does
+    not know. On every other root this does nothing."""
+    if not demo.is_demo(dc_env.profile()):
+        return
+    if relay_qr is None and not account.is_configured():
+        raise demoroad.NoRoad("the demo's gate knows one relay: give `setup` its DCACCOUNT: QR")
+    demoroad.first(account)
+
+
 def address(account: Account) -> str:
     """The account's own address: first transport, else the legacy config key."""
     try:
@@ -137,13 +198,17 @@ def setup(display_name: str, status: str = "", relay_qr: str | None = None) -> d
     someone else's Mac. A `DCACCOUNT:` QR names a specific relay instead.
     Idempotent: a second run keeps the account and prints the invite again.
 
-    The core's `bot` flag is left unset on purpose. With it set, the core
+    The core's `bot` flag is kept off on purpose. With it set, the core
     accepts every contact request by itself: a stranger who has the address
     lands in an accepted chat, and the bot can no longer tell them from its
     owner, so their message reached the agent unflagged. Unset, a stranger's
     first message (1:1 or group) stays a contact request, which the bot holds
-    and flags. The bot turns the flag off at start on an account an older
-    setup made (bridge/bot.py, bot_flag_off).
+    and flags. On every root setup turns the flag off first, and does not go
+    online when it cannot (flag_off_first); the bot also turns it off at its
+    own start (bridge/bot.py, bot_flag_off). It says so on stderr when it
+    found the flag on.
+    First, not just before start_io(): on an account not yet configured,
+    core ends init_transports with a start_io() of its own.
 
     The invite is given only after this side has looked at its mailbox once.
     At its first look core takes what is there for old mail and skips it, so a
@@ -151,6 +216,8 @@ def setup(display_name: str, status: str = "", relay_qr: str | None = None) -> d
     app joined 7 s after `setup`, and `link` waited its whole 2 minutes).
     """
     for account in _open(create=True):
+        flag_off_first(account)
+        road_first(account, relay_qr)
         fresh = not account.is_configured()
         if fresh:
             account.init_transports(relay_qr) if relay_qr else account.init_transports()
@@ -284,7 +351,7 @@ def find_key(addr: str, pin_how: str = keygate.PIN_HOW) -> keygate.Decision:
 # ---- link: the person scans, and becomes the owner -------------------------
 
 
-GREETING = "Linked. You're my owner, so you're the one person who can ring me."
+GREETING = "Linked. You're my owner, so you're the one person who can call me."
 
 
 def link(timeout: float | None = 600.0, greet: bool = True) -> dict[str, Any]:
@@ -309,9 +376,15 @@ def link(timeout: float | None = 600.0, greet: bool = True) -> dict[str, Any]:
     The callers file and the account are the ones the bot run with this
     shell's environment reads (dc_env.callers_file, dc_env.accounts_dir): the result
     names both.
+
+    On every root it turns the account's bot flag off before start_io(),
+    and does not go online when it cannot (flag_off_first); it says so on
+    stderr when it found the flag on.
     """
     callers_file = dc_env.callers_file()
     for account in _open():
+        flag_off_first(account)
+        road_first(account)
         account.start_io()
         done = _wait_for(account, lambda ev: ev["kind"] == "SecurejoinInviterProgress"
                          and ev["progress"] == 1000, timeout)

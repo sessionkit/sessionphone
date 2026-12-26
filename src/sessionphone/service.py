@@ -1,26 +1,36 @@
-"""The resident bot as this user's launchd job: install, uninstall, status.
+"""The resident bot as this user's job: install, uninstall, status.
+
+The job is launchd's on a Mac, and systemd's on a Linux whose user has one
+(systemd.py: the same job() as a unit). What follows says launchd for both;
+systemd_host() picks.
 
 Calls need a process that is always there: a phone rings for about two
 minutes, and the invite handshake needs a live peer. So the bot runs under
-launchd, not inside a Claude Code session. The job runs the interpreter
-this CLI runs under (the plugin's own venv, which `uv run` built), so a
-plugin update means running `sessionphone bot install` again. It runs that
-interpreter by its role name, <venv>/libexec/session-phone, so ps and top
-show "session-phone", not "Python" (procname.py).
+launchd, not inside a Claude Code session. The job starts the `sessionphone`
+entry this CLI was installed with (bot_entry: uv's bin dir entry, the file uv
+itself writes), as `sessionphone bot run NAME`, so a plugin update means
+running `sessionphone bot install` again. `bot run` then execs this venv's
+interpreter by its role name, <venv>/libexec/session-phone, so ps and top show
+"session-phone", not "Python" (procname.py). The plist never names that link:
+uv never wrote it, so a uv rebuild of the tool folder drops it, and a job
+whose program is gone never starts again (exit 78, PHONE-342). `bot run`
+re-makes it on every start (named_python).
 """
 from __future__ import annotations
 
 import json
+import math
 import os
 import pathlib
 import plistlib
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import time
 
-from sessionphone import channels, displayname, paths, seat, settings
+from sessionphone import channels, displayname, media, paths, seat, settings, systemd
 from sessionphone.bridge import dc_env, pidfile, seatmail, stt
 from sessionphone.procname import named_python
 
@@ -44,7 +54,13 @@ BASE_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 # UV_TOOL_BIN_DIR, XDG_BIN_HOME, XDG_DATA_HOME/../bin, ~/.local/bin
 UV_BIN_DIRS = ("UV_TOOL_BIN_DIR", "XDG_BIN_HOME")
 EARS_SHIM = "ears"
+# the console script the job starts (bot_entry): pyproject's [project.scripts]
+ENTRY = "sessionphone"
+# what the job's entry runs: `sessionphone bot run NAME` (cli.bot_run)
+RUN_ARGS = ("bot", "run")
 EARS_PROBE_S = 10.0
+# the live-call guard's question to the bot: the whole exchange, connect to answer
+PROBE_S = 2.0
 # install: how long to wait for a booted-out job to go, how many bootstraps to
 # try, and how long a bootstrapped job has to show up in `launchctl print`
 BOOTOUT_WAIT_S = 10.0
@@ -95,6 +111,11 @@ def plist_path(name: str | None = None) -> pathlib.Path:
     return pathlib.Path.home() / "Library" / "LaunchAgents" / f"{label(name)}.plist"
 
 
+def job_path(name: str | None = None) -> pathlib.Path:
+    """The file `bot install` writes the job to: the plist, or systemd's unit."""
+    return systemd.unit_path(label(name)) if systemd_host() else plist_path(name)
+
+
 def legacy_label(name: str | None = None) -> str:
     """The label sessionphone 0.1.0 gave this agent's job: the one exact old
     form install and uninstall retire, never a pattern."""
@@ -115,6 +136,77 @@ def uv_bin_dir() -> pathlib.Path:
     if os.environ.get("XDG_DATA_HOME"):
         return pathlib.Path(os.environ["XDG_DATA_HOME"]).parent / "bin"
     return pathlib.Path.home() / ".local" / "bin"
+
+
+class NoEntry(Exception):
+    """No `sessionphone` entry the job could start: exit 2, naming where it looked."""
+
+
+def bot_entry(prefix: str | None = None, argv0: str | None = None) -> str:
+    """The program the launchd job starts: a `sessionphone` entry point that a
+    uv rebuild of the tool folder writes again, never <venv>/libexec (uv did not
+    write that link, so a rebuild drops it: PHONE-342).
+
+    In order: uv's bin dir entry (uv_bin_dir()/sessionphone, as uv linked it,
+    not resolved) when it is THIS install's, the same file as <venv>/bin/sessionphone
+    for PREFIX (default sys.prefix, the venv this CLI runs in); else that venv's
+    own bin/sessionphone (a plugin venv, a dev checkout, or a uv bin entry that
+    belongs to another install); else ARGV0 (default sys.argv[0]) when it is a
+    `sessionphone` file (a pip --user install, whose entry is outside the venv).
+    Raises NoEntry when none is there."""
+    venv = pathlib.Path(sys.prefix if prefix is None else prefix)
+    own = venv / "bin" / ENTRY
+    shim = uv_bin_dir() / ENTRY
+    try:
+        if own.is_file() and shim.is_file() and os.path.samefile(shim, own):
+            return str(shim)
+    except OSError:
+        pass
+    if own.is_file():
+        return str(own)
+    run_as = pathlib.Path(sys.argv[0] if argv0 is None else argv0)
+    if run_as.name == ENTRY and run_as.is_file():
+        return str(run_as.absolute())
+    raise NoEntry(f"no `{ENTRY}` entry for the bot's launchd job to start: not {shim} (uv's bin dir), "
+                  f"nor {own}. Install sessionphone with `uv tool install`, then run `{INSTALL}` again.")
+
+
+def bot_command(python: str, name: str) -> list[str]:
+    """The bot's own command line, as `bot run` execs it: PYTHON (named_python's
+    link) -m sessionphone.bridge.bot NAME. The agent is in argv so `ps` tells two
+    bots apart; pidfile.py and dc-live read this shape."""
+    return [python, "-m", "sessionphone.bridge.bot", name]
+
+
+# The bot is `python -m sessionphone.bridge.bot NAME`, and the job stands in the
+# bot's root (job: WorkingDirectory). With -m python puts the folder it stands
+# in first on its import path, so a `sessionphone` folder left in a root would
+# be the next start's code: whatever turned a bot once would stay through
+# every restart. With this set, python leaves that folder off its path.
+SAFE_PATH = "PYTHONSAFEPATH"
+
+
+def bot_environ(environ=None) -> dict[str, str]:
+    """The environment `bot run` gives the bot: ENVIRON (this process's when
+    None) and SAFE_PATH. A copy: the caller's own environment is not changed."""
+    return {**(os.environ if environ is None else environ), SAFE_PATH: "1"}
+
+
+def exec_bot(name: str, execve=None) -> None:
+    """`bot run`'s last step: exec this venv's interpreter by its role name
+    (named_python, which re-makes a missing or stale <venv>/libexec link first)
+    as the bot (bot_command), in bot_environ(). Where the link cannot be made,
+    named_python gives the plain interpreter, and that is exec'd: never a
+    failure. The process keeps its pid, so the job's pid is the bot's. EXECVE
+    is os.execve (a test passes its own); it does not return.
+
+    The safe path is in the environment, not `-P` in bot_command: the command
+    line stays the one ps, pidfile.py and dc-live read, and the bot's own
+    re-exec (bridge/bot.py, relink), which writes its command line itself,
+    inherits it. It is set here and not only in a plist, so every bot that
+    `bot run` starts has it, whoever wrote its job."""
+    python = named_python()
+    (execve or os.execve)(python, bot_command(python, name), bot_environ())
 
 
 def ears_src() -> str | None:
@@ -195,13 +287,16 @@ def mail_line(env, shell=None, probe=None) -> str:
     return line
 
 
-def job(name: str | None = None, python: str | None = None, given=None) -> dict:
-    """The launchd job, as a dict. DC_* set in GIVEN are carried into it, so
+def job(name: str | None = None, entry: str | None = None, given=None) -> dict:
+    """The launchd job, as a dict. Its program is ENTRY (default bot_entry(),
+    the `sessionphone` entry uv writes) with `bot run NAME`. DC_* set in GIVEN are carried into it, so
     `DC_MESSAGE=... sessionphone bot install` configures the bot, and so are
     the mail-route SESSIONMAIL_* (MAIL_KEYS, carried_mail), so
     `SESSIONMAIL_SENDMAIL=drop sessionphone bot install` makes the bot's
     `message send` use the mail drop on a Mac with no MTA. Carried, never
     chosen here: the carrier is sessionmail's to pick.
+    The environment marks the job as the job (media.JOB_VAR), so its `bot run`
+    starts a calls-on bot whose media pack is gone chat-only, not exit 2.
     GIVEN is what install resolved (settings.resolve: this shell's values
     over the settings file's), else this shell; its SESSIONPHONE_ROOT is the
     root.
@@ -218,6 +313,9 @@ def job(name: str | None = None, python: str | None = None, given=None) -> dict:
     env.update(carried_mail(given))
     env.update({k: v for k, v in given.items() if k.startswith("DC_") and v})
     env["DC_AGENT"] = name
+    # the job's `bot run` passes without the media pack, and the bot it execs
+    # runs chat and refuses calls itself (media.job_started, PHONE-145)
+    env[media.JOB_VAR] = media.JOB_VALUE
     if "DC_EARS_SRC" not in env:
         src = ears_src()
         if src:
@@ -226,11 +324,13 @@ def job(name: str | None = None, python: str | None = None, given=None) -> dict:
     # ~/.sessionkit/phone/log/<bot>[/<profile>]/ under the default root, else
     # <root>/log/<bot>[/<profile>]/, the root being the one the bot runs under
     # (DC_ROOT, which wins, else SESSIONPHONE_ROOT: dc_env.root_of)
-    log = str(paths.launchd_log(name, dc_env.profile(env), dc_env.root_of(env)))
+    log = str(_manager_log(name, dc_env.profile(env), dc_env.root_of(env)))
     return {
         "Label": label(name),
-        # the agent in argv, so `ps` tells two bots apart (dc-live reads the bot's bot.pid)
-        "ProgramArguments": [python or sys.executable, "-m", "sessionphone.bridge.bot", name],
+        # a file uv writes, never the libexec link (PHONE-342): `bot run` execs the
+        # link as bot_command, the agent in argv so `ps` tells two bots apart
+        # (dc-live reads the bot's bot.pid)
+        "ProgramArguments": [entry or bot_entry(), *RUN_ARGS, name],
         "EnvironmentVariables": env,
         "WorkingDirectory": str(root),
         "RunAtLoad": True,
@@ -244,6 +344,13 @@ def job(name: str | None = None, python: str | None = None, given=None) -> dict:
         # (paths.make_log_dir), before the job is loaded.
         "KeepAlive": True,
         "ThrottleInterval": 30,
+        # The bot carries a live call in real time: its audio both ways, the
+        # caller's turns, the mouth's lines. launchd holds a job with no
+        # ProcessType to the utility priority, every thread, and a thread can't
+        # raise itself past that: on a full Mac the bot then waits behind every
+        # ordinary program. Interactive is an app's priority. The ears and the
+        # mouth have it for the same reason (sessionvoice's services.VOICE_JOBS).
+        "ProcessType": "Interactive",
         "StandardOutPath": log,
         "StandardErrorPath": log,
     }
@@ -253,8 +360,8 @@ def _launchctl(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["launchctl", *args], capture_output=True, text=True, check=False)
 
 
-class NoLaunchd(Exception):
-    """A launchd verb on a host without launchd: exit 2, one plain line."""
+class NoManager(Exception):
+    """A job verb on a host with no launchd and no systemd: exit 2, one plain line."""
 
 
 def launchd() -> bool:
@@ -263,21 +370,45 @@ def launchd() -> bool:
     return sys.platform == "darwin" and shutil.which("launchctl") is not None
 
 
-def need_launchd(verb: str) -> None:
-    """Refuse `verb` (bot install, uninstall, status) on a host without
-    launchd, before it reads or writes anything. Its words name the verb and
-    the way that works there: the bot in the foreground, `bot run`."""
+def systemd_host() -> bool:
+    """Is the job a systemd unit here? On every host but a Mac; whether systemd
+    answers there is need_manager's question, asked once, before a verb begins."""
+    return sys.platform != "darwin" and not launchd()
+
+
+def need_manager(verb: str) -> None:
+    """Refuse `verb` (bot install, uninstall, status) on a host with neither
+    launchd nor systemd, before it reads or writes anything. Its words name the
+    verb and the way that works there: the bot in the foreground, `bot run`."""
     if launchd():
         return
-    if sys.platform != "darwin":
-        raise NoLaunchd(f"sessionphone {verb}: macOS only (launchd). "
-                        "On Linux, run the bot with `sessionphone bot run`.")
-    raise NoLaunchd(f"sessionphone {verb}: launchctl is not on PATH (macOS keeps it in /bin). "
-                    "Put /bin on PATH, or run the bot with `sessionphone bot run`.")
+    if sys.platform == "darwin":
+        raise NoManager(f"sessionphone {verb}: launchctl is not on PATH (macOS keeps it in /bin). "
+                        "Put /bin on PATH, or run the bot with `sessionphone bot run`.")
+    why = systemd.missing()
+    if why:
+        raise NoManager(f"sessionphone {verb}: {why}. Run the bot with `sessionphone bot run`.")
 
 
 def domain() -> str:
     return f"gui/{os.getuid()}"
+
+
+def _target(lab: str) -> str:
+    """The job LAB as its manager names it."""
+    return systemd.unit(lab) if systemd_host() else f"{domain()}/{lab}"
+
+
+def job_words() -> tuple[str, str, str]:
+    """What install and uninstall call the job, its stop, and its file's removal."""
+    return (("systemd unit", "stopped", "unit removed") if systemd_host()
+            else ("launchd job", "booted out", "plist removed"))
+
+
+def _manager_log(name: str, profile: str, root) -> pathlib.Path:
+    """The manager's own capture of the bot's output, beside bot.log."""
+    p = paths.launchd_log(name, profile, root)
+    return p.with_name(paths.SYSTEMD_LOG) if systemd_host() else p
 
 
 # the seat step's refusals (seat.py), here beside install's others
@@ -353,7 +484,31 @@ class NotLoaded(RuntimeError):
 
 
 def _loaded(target: str) -> bool:
+    if systemd_host():
+        return systemd.shown(target)["loaded"]
     return _launchctl("print", target).returncode == 0
+
+
+def _stop(target: str) -> bool:
+    """Stop the job and take it from its manager. -> was it there?"""
+    if systemd_host():
+        return systemd.stop(target)
+    return _launchctl("bootout", target).returncode == 0
+
+
+def _write_job(p: pathlib.Path, j: dict) -> None:
+    """J as the job's file at P, 0600, whole or not at all."""
+    data = systemd.unit_text(j).encode() if systemd_host() else plistlib.dumps(j)
+    tmp = p.with_name(f"{p.name}.part")
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as fh:
+        fh.write(data)
+    tmp.replace(p)
+
+
+def _remove_job(p: pathlib.Path) -> None:
+    p.unlink()
+    if systemd_host():
+        systemd.forget()
 
 
 def _wait(target: str, loaded: bool, wait_s: float) -> bool:
@@ -378,6 +533,12 @@ def _bootstrap(p: pathlib.Path, target: str) -> None:
     bootstrap, retrying error 5 with a growing pause; then VERIFY.
     The same wait lives in sessionvoice's ears/services.py:154 (_bootstrap);
     it is the shared piece to adopt when it is shared, not copied here."""
+    if systemd_host():      # its stop and its start both wait until they are done
+        why = systemd.start(target)
+        if why or not _loaded(target):
+            raise NotLoaded(f"{target} is NOT running: {why or 'systemd does not list it as started'}. "
+                            "Run `sessionphone bot install` again.")
+        return
     _wait(target, loaded=False, wait_s=BOOTOUT_WAIT_S)
     why = ""
     for attempt in range(1, BOOTSTRAP_TRIES + 1):
@@ -489,7 +650,7 @@ def check_legacy_orphan(name: str) -> None:
     plist is gone: its env cannot be compared, so the carry-over guard cannot
     clear it. Asks launchd, so install runs it last, just before its first
     write: a refusal that comes earlier still makes no launchctl call."""
-    if legacy_plist_path(name).exists() or not _loaded(f"{domain()}/{legacy_label(name)}"):
+    if legacy_plist_path(name).exists() or not _loaded(_target(legacy_label(name))):
         return
     raise LegacyCarryOver(
         f"legacy job {legacy_label(name)} is loaded but its plist is gone: its env cannot be "
@@ -498,6 +659,85 @@ def check_legacy_orphan(name: str) -> None:
 
 
 # >>> live-call-guard
+def _exchange(path: str) -> bytes:
+    """One probe on the bot's mouth socket at PATH (bridge/mouthleg.py has the
+    wire): -> the answer's line. PROBE_S bounds the whole of it, not each step.
+    Raises OSError. FileNotFoundError: nobody serves."""
+    os.stat(path)       # no file, no bot, also for a path too long to connect to
+    deadline = time.monotonic() + PROBE_S
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        def bound() -> None:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError
+            s.settimeout(left)
+
+        bound()
+        s.connect(path)
+        bound()
+        s.sendall(b'{"probe": true}\n')
+        got = bytearray()
+        while b"\n" not in got:
+            bound()
+            more = s.recv(4096)
+            if not more:
+                raise ConnectionError("closed without an answer")
+            got += more
+    return bytes(got.partition(b"\n")[0])
+
+
+def _open_calls(line: bytes) -> tuple[dict, set[int], dict[int, float]]:
+    """A probe's answer -> (the answer, calls, {silent call: seconds}). Raises
+    for anything that cannot be read as that. No `silent` key is none."""
+    d = json.loads(line)
+    if not isinstance(d, dict) or d.get("ok") is not True:
+        raise ValueError("not an ok answer")
+    calls, silent = d.get("calls"), d.get("silent", {})
+    if not isinstance(calls, list) or not all(type(n) is int for n in calls):
+        raise ValueError("`calls` cannot be read")
+    if not isinstance(silent, dict) or not all(
+            type(v) in (int, float) and math.isfinite(v) for v in silent.values()):
+        raise ValueError("`silent` cannot be read")
+    return d, set(calls), {int(k): float(v) for k, v in silent.items()}
+
+
+def _ask_bot(env, start: float) -> dict | None:
+    """The call the bot a job with environment ENV runs says is open (connected
+    or connecting), on its mouth socket (DC_MOUTH_SOCK, else
+    <home>/call-mouth.sock). None: nobody serves the socket, or no call is open.
+    A bot that serves it but gives no answer that can be read -> `path` and
+    `unanswered`: the doubt refuses. A refused connection is nobody only when
+    the socket is older than the bot, which runs since START: macOS also
+    refuses when the queue is full, as a bot's is that hangs while the mouth
+    asks it again and again."""
+    v = dc_env._get(env, "MOUTH_SOCK")
+    path = str(pathlib.Path(v).expanduser() if v else dc_env.home(env) / "call-mouth.sock")
+    try:
+        answer, calls, silent = _open_calls(_exchange(path))
+    except FileNotFoundError:
+        return None
+    except ConnectionRefusedError as exc:
+        try:
+            if os.stat(path).st_mtime < start - 1:     # an earlier bot's (1 s: ps's resolution)
+                return None
+        except FileNotFoundError:
+            return None
+        return {"path": path, "unanswered": f"{exc.__class__.__name__}: {exc}"}
+    except TimeoutError:
+        return {"path": path, "unanswered": f"no answer within {PROBE_S:g} s"}
+    except (OSError, ValueError, OverflowError, RecursionError) as exc:
+        return {"path": path, "unanswered": f"{exc.__class__.__name__}: {exc}"}
+    every = calls | set(silent)
+    if not every:
+        return None
+    n = max(calls or silent)
+    call = {"call_id": n, "agent": str(answer.get("agent") or "?"),
+            "profile": str(answer.get("profile") or ""), "path": path, "more": len(every) - 1}
+    if n in silent:
+        call["silent_s"] = silent[n]
+    return call
+
+
 def live_call(env) -> dict | None:
     """The call up on the bot a job with environment ENV runs, as dc-live
     judges it, else None. The bot writes call-live.json (calls.py LIVE_FILE:
@@ -510,23 +750,26 @@ def live_call(env) -> dict | None:
     mid-call (a bootout's SIGTERM skips the bot's close) leaves the file, and
     the next bot never removes it. A file a running bot may have just written,
     but that cannot be read or has no `since`, counts as live: dropping a call
-    is the harm, so the doubt refuses. -> the file's fields, plus `path`."""
+    is the harm, so the doubt refuses. -> the file's fields, plus `path`.
+    With a running bot and no file, or a stale one, the bot is asked too
+    (_ask_bot): it keeps one file for all its calls, so a call can be open with
+    none, and a restart ends every open call."""
     v = dc_env._get(env, "LIVE")
     live = pathlib.Path(v).expanduser() if v else dc_env.home(env) / "call-live.json"
-    if not live.exists():
-        return None
     v = dc_env._get(env, "PID_FILE")
     pid = pathlib.Path(v).expanduser() if v else dc_env.home(env) / "bot.pid"
     start, _why = pidfile.started(pid, dc_env.root_of(env))
     if start is None:
         return None
+    if not live.exists():
+        return _ask_bot(env, start)
     try:
         d = json.loads(live.read_text(encoding="utf-8"))
         since = float(d["since"])
     except (OSError, ValueError, TypeError, KeyError) as exc:
         return {"path": str(live), "unreadable": f"{exc.__class__.__name__}: {exc}"}
     if since < start - 1:
-        return None
+        return _ask_bot(env, start)
     return {**d, "path": str(live)}
 
 
@@ -535,6 +778,15 @@ def _call_line(call: dict) -> str:
     if "unreadable" in call:
         return (f"{call['path']} is there and its bot runs, but it cannot be read "
                 f"({call['unreadable']}); a call may be connecting")
+    if "unanswered" in call:
+        return (f"the bot runs but did not say which calls are open ({call['unanswered']}; "
+                f"{call['path']}); a call may be open")
+    if "more" in call:      # the bot named it (_ask_bot); the file has no such key
+        who = "/".join(x for x in (call["agent"], call["profile"]) if x)
+        silent = (f", nothing heard from the caller for {call['silent_s'] / 60:.0f} min"
+                  if "silent_s" in call else "")
+        others = f", and {call['more']} more" if call["more"] else ""
+        return f"call {call['call_id']}, open on {who}{silent}{others} ({call['path']})"
     try:
         mins = f", up {(time.time() - float(call['since'])) / 60:.0f} min"
     except (KeyError, TypeError, ValueError):
@@ -549,15 +801,16 @@ def _job_envs(plists, fallback) -> list[dict]:
     shell's (a reinstall may change the root or profile). With no plist
     readable at all (nothing installed, or a job install did not make), it is
     FALLBACK alone."""
-    envs = [e for e in (_plist(p).get("EnvironmentVariables") for p in plists) if isinstance(e, dict) and e]
+    envs = [e for e in (_job(p).get("EnvironmentVariables") for p in plists) if isinstance(e, dict) and e]
     return envs or [fallback]
 
 
 def check_no_live_call(plists, fallback, force: bool = False) -> None:
     """Refuse (CallLive) while a call is up on the bot any job in PLISTS runs
     (live_call, judged on each plist's environment; on FALLBACK when no plist
-    can be read), unless FORCE. Reads files and asks ps: never launchd, never
-    a write."""
+    can be read), unless FORCE. Reads files, asks ps and asks the running bot
+    which calls are open (a call can be open with no call-live.json): never
+    launchd, never a write."""
     if force:
         return
     for env in _job_envs(plists, fallback):
@@ -577,11 +830,11 @@ def _retire_legacy(name: str, say) -> list[str]:
     still lists the old job BOOTOUT_WAIT_S after the bootout: a re-run, which
     is safe, retires it then."""
     old_label = legacy_label(name)
-    target = f"{domain()}/{old_label}"
+    target = _target(old_label)
     old = legacy_plist_path(name)
     said = []
     if _loaded(target):
-        _launchctl("bootout", target)
+        _stop(target)
         if not _wait(target, loaded=False, wait_s=BOOTOUT_WAIT_S):
             kept = f"its plist {old} is kept" if old.exists() else "it has no plist"
             raise LegacyStillLoaded(
@@ -608,23 +861,25 @@ def _retire_rivals(replace, say) -> list[str]:
     plist kept, if launchd still lists it BOOTOUT_WAIT_S after the bootout:
     a re-run, which is safe, retires it then."""
     said = []
+    kind, stopped, removed = job_words()
     for old, root in replace.items():
-        target = f"{domain()}/{label(old)}"
-        p = plist_path(old)
+        target = _target(label(old))
+        p = job_path(old)
         acts = []
         if _loaded(target):
-            _launchctl("bootout", target)
+            _stop(target)
             if not _wait(target, loaded=False, wait_s=BOOTOUT_WAIT_S):
-                kept = f"its plist {p} is kept" if p.exists() else "it has no plist"
+                file = "unit" if systemd_host() else "plist"
+                kept = f"its {file} {p} is kept" if p.exists() else f"it has no {file}"
                 raise RivalStillLoaded(
-                    f"bot {old}'s launchd job {label(old)} is still going: launchd lists it "
-                    f"{BOOTOUT_WAIT_S:g} s after its bootout, so the new job was NOT started "
+                    f"bot {old}'s {kind} {label(old)} is still going: {kind.split()[0]} lists it "
+                    f"{BOOTOUT_WAIT_S:g} s after its {'stop' if systemd_host() else 'bootout'}, so the new job was NOT started "
                     f"({kept}). Re-run `{INSTALL} --replace {old}`: it is safe to repeat.")
-            acts.append("booted out")
+            acts.append(stopped)
         if p.exists():
-            p.unlink()
-            acts.append("plist removed")
-        line = (f"replaced bot {old}, on the same root ({root}): launchd job {label(old)} "
+            _remove_job(p)
+            acts.append(removed)
+        line = (f"replaced bot {old}, on the same root ({root}): {kind} {label(old)} "
                 f"{', '.join(acts) if acts else 'was not installed'}")
         said.append(line)
         if say is not None:
@@ -752,7 +1007,9 @@ def install(name: str | None = None, owner: str | None = None,
                            sets=sets)
     name = res.name
     paths.ensure_private(at=res.root)
-    j = job(name, python=named_python(), given=res.given)
+    j = job(name, entry=bot_entry(), given=res.given)
+    if systemd_host():
+        systemd.unit_text(j)    # a path no unit can carry refuses here, before any write
     env = j["EnvironmentVariables"]
     # judged on the environment the job will carry, so the bot it starts would not refuse
     why = dc_env.host_problem(env)
@@ -790,7 +1047,7 @@ def install(name: str | None = None, owner: str | None = None,
     check_legacy_orphan(name)          # before the first write
     # the last refusal before the first write: never drop a live call on
     # any job this run boots out: the rivals --replace names, the legacy job, this one
-    check_no_live_call([plist_path(n) for n in res.replace] + [legacy_plist_path(name), plist_path(name)],
+    check_no_live_call([job_path(n) for n in res.replace] + [legacy_plist_path(name), job_path(name)],
                        env, force)
     if given:
         made = given
@@ -824,16 +1081,13 @@ def install(name: str | None = None, owner: str | None = None,
         if not wrote:
             raise
         raise type(exc)(f"{exc} Kept from this run: {'; '.join(wrote)}.") from None
-    p = plist_path(name)
+    p = job_path(name)
     p.parent.mkdir(parents=True, exist_ok=True)
     # launchd opens the log at the job's start and makes no folder for it
     paths.make_log_dir(pathlib.Path(j["StandardErrorPath"]).parent)
-    target = f"{domain()}/{label(name)}"
-    _launchctl("bootout", target)      # a reinstall replaces the old job
-    tmp = p.with_suffix(".plist.part")
-    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as fh:
-        plistlib.dump(j, fh)
-    tmp.replace(p)
+    target = _target(label(name))
+    _stop(target)                      # a reinstall replaces the old job
+    _write_job(p, j)
     _bootstrap(p, target)
     res.env = dict(env)
     unsaved = None
@@ -979,26 +1233,35 @@ def uninstall(name: str | None = None, force: bool = False) -> list[str]:
     each judged on its plist's environment, else this shell's), unless
     FORCE."""
     name = name or agent()
-    check_no_live_call([plist_path(name), legacy_plist_path(name)], os.environ, force)
+    check_no_live_call([job_path(name), legacy_plist_path(name)], os.environ, force)
     said = []
-    for lab, p, what in ((label(name), plist_path(name), "removed launchd job"),
+    kind, stopped, removed = job_words()
+    for lab, p, what in ((label(name), job_path(name), f"removed {kind}"),
                          (legacy_label(name), legacy_plist_path(name), "retired legacy launchd job")):
         acts = []
-        if _launchctl("bootout", f"{domain()}/{lab}").returncode == 0:
-            acts.append("booted out")
+        if _stop(_target(lab)):
+            acts.append(stopped)
         if p.exists():
-            p.unlink()
-            acts.append("plist removed")
+            _remove_job(p)
+            acts.append(removed)
         if acts:
             said.append(f"{what} {lab} ({', '.join(acts)})")
     return said
 
 
-def _plist(p: pathlib.Path) -> dict:
-    """The plist at P as a dict; {} when it is missing or unreadable."""
+def read_job(p: pathlib.Path) -> dict:
+    """The job's file at P, a plist or a unit, as job()'s dictionary. Raises
+    OSError or ValueError when it cannot be read."""
+    if p.suffix == ".service":
+        return systemd.read_unit(p.read_text(encoding="utf-8"))
+    with open(p, "rb") as fh:
+        return plistlib.load(fh)
+
+
+def _job(p: pathlib.Path) -> dict:
+    """read_job(P); {} when it is missing or unreadable."""
     try:
-        with open(p, "rb") as fh:
-            j = plistlib.load(fh)
+        j = read_job(p)
         return j if isinstance(j, dict) else {}
     except (OSError, ValueError, plistlib.InvalidFileException):
         return {}
@@ -1017,7 +1280,7 @@ def log_paths(name: str | None = None) -> tuple[pathlib.Path, pathlib.Path]:
     unless only <root>/bot.launchd.log is there. Read from the plist, never this
     shell, so a job not yet installed again is still found where it writes."""
     name = name or agent()
-    j = _plist(plist_path(name))
+    j = _job(job_path(name))
     env = j.get("EnvironmentVariables") or {}
     env = env if isinstance(env, dict) else {}
     r = dc_env._get(env, "ROOT") or env.get("SESSIONPHONE_ROOT")
@@ -1027,7 +1290,7 @@ def log_paths(name: str | None = None) -> tuple[pathlib.Path, pathlib.Path]:
     if isinstance(err, str) and err:
         launchd_log = pathlib.Path(err)
     else:
-        launchd_log = paths.legacy_or(paths.launchd_log(name, dc_env.profile(env), root),
+        launchd_log = paths.legacy_or(_manager_log(name, dc_env.profile(env), root),
                                       root / paths.LAUNCHD_LOG)
     return bot_log, launchd_log
 
@@ -1038,7 +1301,7 @@ def undelivered_dir(name: str | None = None) -> pathlib.Path:
     <DC_ROOT, else SESSIONPHONE_ROOT, else the root>[/<DC_PROFILE>] (bin/dc-env's
     DC_UNDELIVERED, dc_env.home). Read from the job, never this shell, so status
     counts the spool the running bot writes."""
-    env = (_plist(plist_path(name)).get("EnvironmentVariables") or {})
+    env = (_job(job_path(name)).get("EnvironmentVariables") or {})
     env = env if isinstance(env, dict) else {}
     given = dc_env._get(env, "UNDELIVERED")
     if given:
@@ -1077,20 +1340,22 @@ def legacy_status(name: str | None = None) -> dict:
     """{label, plist, installed, loaded} of the legacy job; never raises."""
     p = legacy_plist_path(name)
     return {"label": legacy_label(name), "plist": str(p), "installed": p.exists(),
-            "loaded": _loaded(f"{domain()}/{legacy_label(name)}")}
+            "loaded": _loaded(_target(legacy_label(name)))}
 
 
 def status(name: str | None = None) -> dict:
     """{label, installed, loaded, pid, last_exit, plist, legacy}; never raises.
     legacy is legacy_status(), or None when no legacy job is loaded and no
     legacy plist exists."""
-    p = plist_path(name)
+    p = job_path(name)
     out = {"label": label(name), "plist": str(p), "installed": p.exists(), "loaded": False,
            "pid": None, "last_exit": None, "legacy": None}
     old = legacy_status(name)
     if old["installed"] or old["loaded"]:
         out["legacy"] = old
-    r = _launchctl("print", f"{domain()}/{label(name)}")
+    if systemd_host():
+        return {**out, **systemd.shown(_target(label(name)))}
+    r = _launchctl("print", _target(label(name)))
     if r.returncode == 0:
         out["loaded"] = True
         for line in r.stdout.splitlines():

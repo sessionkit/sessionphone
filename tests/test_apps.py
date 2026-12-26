@@ -11,10 +11,13 @@ Fakes only: scratch roots and scratch app trees, no Delta Chat.
 """
 from __future__ import annotations
 
+import json
+import pathlib
 import re
 import shutil
 import stat
 import struct
+import subprocess
 import tomllib
 import zipfile
 from pathlib import Path
@@ -190,11 +193,198 @@ def test_the_shape_pins_would_catch_what_they_look_for(text):
 
 # ---- sessionphone app list ---------------------------------------------------
 
-def test_app_list_names_the_guide_trail():
+def test_app_list_names_the_guide_trail_and_the_session_view():
     for args in (["app"], ["app", "list"]):
         r = run(*args)
         assert r.exit_code == 0, r.output
-        assert r.output.splitlines() == ["guide-trail"]
+        assert r.output.splitlines() == ["guide-trail", "session-view"]
+
+
+def test_app_view_runs_the_shipped_follower_on_its_args(tmp_path):
+    log = tmp_path / "session.jsonl"
+    step = {"type": "assistant", "timestamp": "2026-12-21T02:00:00.000Z", "message": {"role": "assistant",
+            "content": [{"type": "tool_use", "id": "t1", "name": "Bash",
+                         "input": {"command": "true", "description": "Check the bot is up"}}]}}
+    log.write_text(json.dumps(step) + "\n", encoding="utf-8")
+    r = run("app", "view", str(log), "--dry-run")
+    assert r.exit_code == 0, r.output
+    assert "Check the bot is up" in r.output
+
+
+def test_the_session_view_page_ships_and_builds(tmp_path):
+    out = apps.build("session-view", tmp_path / "v.xdc")
+    import zipfile
+    with zipfile.ZipFile(out) as z:
+        assert sorted(z.namelist()) == ["index.html", "manifest.toml"]
+        assert b"Session View" in z.read("manifest.toml")
+
+
+def test_the_session_view_has_no_line_under_its_box_in_a_chat():
+    """Only the preview beside a plain page says where it reads from; in a chat
+    the line is gone, and its room with it."""
+    page = (apps.APPS_DIR / "session-view" / "index.html").read_text(encoding="utf-8")
+    in_chat, _, preview = page.partition("if (window.webxdc) {")[2].partition("} else {")
+    assert "setUpdateListener" in in_chat and "events.json" in preview   # the two halves are the ones meant
+    assert "$('stale')" not in in_chat
+    assert "Drawn from the session log" not in page
+    assert preview.count("$('stale').textContent") == 2
+    assert ".stale:empty { display: none; }" in page
+
+
+def test_the_session_view_draws_no_message_box_in_a_chat():
+    """The drawn box does nothing, and in the app it stood right over the real one
+    (ask view-dead-box). The preview beside a plain page keeps it."""
+    page = (apps.APPS_DIR / "session-view" / "index.html").read_text(encoding="utf-8")
+    in_chat, _, preview = page.partition("if (window.webxdc) {")[2].partition("} else {")
+    assert page.count('<div class="box"') == 1
+    assert "document.querySelector('.box').remove();" in in_chat
+    assert "'.box'" not in preview
+
+
+def test_the_session_view_keeps_its_end_in_sight_when_it_grows_shorter():
+    """What the page does was measured in Chrome (the patch's notes); this holds the lines in place."""
+    page = (apps.APPS_DIR / "session-view" / "index.html").read_text(encoding="utf-8")
+    watch = page.partition("new ResizeObserver(")[2].partition("}).observe($('main'));")[0]
+    assert "- mainHeight < 80) main.scrollTop = main.scrollHeight;" in watch
+    assert watch.index("main.scrollTop = main.scrollHeight") < watch.index("mainHeight = main.clientHeight")
+
+
+def test_the_session_views_context_ring_stands_over_the_foot_where_no_words_are():
+    """At the top it lay over the ends of his lines (ask ring-covers-words). Where it stands, and that it
+    touches no words, was measured in Chrome (the patch's notes); this holds the lines in place."""
+    page = (apps.APPS_DIR / "session-view" / "index.html").read_text(encoding="utf-8")
+    after_main = page.partition("</main>")[2]
+    corner, _, _ = after_main.partition("<footer>")
+    assert '<div class="corner">' in corner and 'id="ctx"' in corner and 'id="sheet"' in corner
+    assert ".corner { position: relative; flex: none; height: 0; z-index: 3; }" in page
+    assert page.replace(".ring-above .sheet { position: fixed;", "").count("position: fixed") == 0   # only under the app's own ring
+    assert "20px 54px; }" in page   # room for the ring under a last line that is no answer
+    assert ".stream:has(> :last-child > div.acts) { padding-bottom: 12px; }" in page
+
+
+def test_the_session_view_leaves_its_ring_out_where_the_app_draws_one():
+    """VoiceMode's iPhone app has the ring at the top of the chat (ask context-ring-places). The names the
+    app calls, and that a page told nothing keeps its ring. What it
+    draws was measured in Chromium (the patch's notes)."""
+    page = (apps.APPS_DIR / "session-view" / "index.html").read_text(encoding="utf-8")
+    told = "document.documentElement.classList.toggle('ring-above', window.__ringAbove === true);"
+    assert told in page and page.count("__ringAbove") == 1   # only the app sets it
+    assert ".ring-above .ctx { display: none; }" in page
+    assert ".ring-above .stream { padding-bottom: 12px; }" in page   # and no room is kept for it
+    assert ".ring-above .sheet { position: fixed; bottom: auto; top: calc(8px + env(safe-area-inset-top)); }" in page   # under that ring
+    assert "window.__openContext = turn => sheet(!(turn && $('sheet').classList.contains('on')));" in page
+    assert page.index(told) < page.index("window.__ringMoved();\n")   # an app that spoke before the page came
+
+
+def test_the_session_views_play_button_goes_out_when_a_read_aloud_is_cut_off():
+    """`speechSynthesis.cancel()` fires `error`, never `end` (probed on iOS 27.3, ask
+    play-stays-lit). What the page does was measured in Chrome (the patch's notes)."""
+    page = (apps.APPS_DIR / "session-view" / "index.html").read_text(encoding="utf-8")
+    assert "u.onend = u.onerror = () => { if (act.reading === u) act.classList.remove('on'); };" in page
+    assert "act.reading = u; act.classList.add('on'); speechSynthesis.speak(u);" in page
+
+
+def test_the_session_view_draws_the_last_three_sessions_and_holds_a_bulk():
+    """One app a seat grows for days (ask one-session-view). What the page does, and how long an open
+    of 5,000 updates takes, was measured in Chromium (the patch's notes); this holds the lines in place."""
+    page = (apps.APPS_DIR / "session-view" / "index.html").read_text(encoding="utf-8")
+    assert "const SHOWN = 3;" in page
+    take = page.partition("function take(e) {")[2].partition("\n}\n")[0]
+    assert "if (e.type === 'session') {" in take
+    assert "if (H.ready) add(e);" in take       # before the old updates are in, nothing is drawn
+    in_chat = page.partition("if (window.webxdc) {")[2].partition("} else {")[0]
+    assert "const BULK = 20;" in in_chat
+    assert "behind = (u.max_serial || 0) - (u.serial || 0);" in in_chat
+    assert in_chat.index("if (behind >= BULK) hold();") < in_chat.index("takeKept(u.payload);")
+    assert "const settle = () => { if (asked && behind <= 0) ready(); };" in in_chat
+    assert "Promise.resolve(all).then(then, then);" in in_chat
+    hold = page.partition("function hold() {")[2].partition("\n}\n")[0]
+    assert "H.ready = false;" in hold and "$('stream').textContent = '';" in hold
+    # a reader who has gone up the page keeps his place: the hold is for a page at its end
+    at_end = "if (!H.ready || main.scrollHeight - main.scrollTop - main.clientHeight >= 80) return;"
+    assert hold.index(at_end) < hold.index("H.ready = false;")
+    # and an event that cannot be drawn leaves the others on the page
+    assert "for (const e of s.events) try { add(e, f); } catch (x) {}" in page
+
+
+def test_the_session_view_says_when_it_is_older_than_what_it_draws():
+    """The VoiceMode app will bring this page, so an app that was not updated meets a newer agent. What the
+    page does was looked at in Chromium (the patch's notes); this holds the lines in place."""
+    page = (apps.APPS_DIR / "session-view" / "index.html").read_text(encoding="utf-8")
+    assert '<p class="newer" id="newer" hidden>Update VoiceMode to see all of this session.</p></main>' in page
+    kept = page.partition("function takeKept(p) {")[2].partition("\n}\n")[0]
+    assert "if (p.v > V) $('newer').hidden = false;" in kept and "append(p.events || []);" in kept
+    from sessionphone.view import follower
+    sent = pathlib.Path(follower.__file__).read_text(encoding="utf-8")
+    assert "const V = 1;" in page and '{"kind": "events-state", "v": 1,' in sent    # the two go up together
+
+
+def test_the_session_view_does_not_say_that_a_session_that_moved_in_started_again():
+    """It came here from another app, whole: `at` is its one start."""
+    page = (apps.APPS_DIR / "session-view" / "index.html").read_text(encoding="utf-8")
+    assert "(H.all[0] === s || s.moved ? 'Started ' : 'Started again ')" in page
+    assert "moved: e.moved === true" in page
+
+
+MARKDOWN_JS = """
+const page = require('fs').readFileSync(process.argv[2], 'utf8');
+const from = page.indexOf('const esc ='), to = page.indexOf('const clock =');
+const markdown = new Function(page.slice(from, to) + '; return markdown;')();
+const out = {};
+for (const [k, v] of Object.entries(JSON.parse(process.argv[3]))) out[k] = markdown(v);
+console.log(JSON.stringify(out));
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_the_session_view_draws_a_markdown_table_as_a_table(tmp_path):
+    """The Session view ran a reply's table together as one paragraph
+    of pipes and dashes (ask session-view-tables). This runs the page's own markdown()."""
+    (tmp_path / "run.js").write_text(MARKDOWN_JS)
+    texts = {
+        "his": "I simulated a caller:\n\n| Library version | Follows the caller | Call |\n|---|---|---|\n"
+               "| The one we use now | after 1 second | stays up |\n| The new one | never | drops |\n\nAfter.",
+        "bare": "Name | Left\n:-- | --:\n`a\\|b` | **2** | spare\nshort",
+        "no_table": "a | b\n---\nand c | d\n\nyes | no",
+        "after_words": "Like so:\n| a | b |\n| :-: | - |\n| <b> | 2 |",
+        "in_a_fence": "```\n| a | b |\n|---|---|\n| 1 | 2 |\n```",
+    }
+    page = apps.APPS_DIR / "session-view" / "index.html"
+    r = subprocess.run(["node", str(tmp_path / "run.js"), str(page), json.dumps(texts)], capture_output=True,
+                       text=True, timeout=60, check=False)
+    assert r.returncode == 0, r.stderr
+    got = json.loads(r.stdout)
+    assert got["his"] == (
+        '<p>I simulated a caller:</p><div class="tbl"><table><thead><tr><th>Library version</th>'
+        "<th>Follows the caller</th><th>Call</th></tr></thead><tbody>"
+        "<tr><td>The one we use now</td><td>after 1 second</td><td>stays up</td></tr>"
+        "<tr><td>The new one</td><td>never</td><td>drops</td></tr></tbody></table></div><p>After.</p>")
+    # no pipes at the ends; the dash row sets the side; \\| is a pipe in a cell; a row is cut or
+    # filled to the header's width; a line with no pipe ends the table
+    assert got["bare"] == (
+        '<div class="tbl"><table><thead><tr><th>Name</th><th class="r">Left</th></tr></thead><tbody>'
+        '<tr><td><code>a|b</code></td><td class="r"><strong>2</strong></td></tr></tbody></table></div><p>short</p>')
+    assert "<table" not in got["no_table"] and "a | b" in got["no_table"]
+    assert got["after_words"] == (
+        '<p>Like so:</p><div class="tbl"><table><thead><tr><th class="c">a</th><th>b</th></tr></thead><tbody>'
+        '<tr><td class="c">&lt;b&gt;</td><td>2</td></tr></tbody></table></div>')
+    assert got["in_a_fence"] == "<pre><code>| a | b |\n|---|---|\n| 1 | 2 |</code></pre>"   # as written
+
+
+def test_the_session_views_wide_table_scrolls_in_its_own_box():
+    """How it looks was seen in Chrome at a phone's width (the patch's notes); this holds the lines."""
+    page = (apps.APPS_DIR / "session-view" / "index.html").read_text(encoding="utf-8")
+    assert ".reply .tbl { overflow-x: auto; margin: 0 0 14px; }" in page
+    assert ".reply table { border-collapse: collapse; overflow-wrap: normal;" in page
+
+
+def test_the_session_view_tells_the_browser_its_look():
+    """On a dark page the browser drew its own light scroll bar: white down the right edge on a Mac
+    that always shows them, and the ring ran into it."""
+    page = (apps.APPS_DIR / "session-view" / "index.html").read_text(encoding="utf-8")
+    assert ":root { color-scheme: light; }" in page
+    assert ':root[data-theme="seal"] { color-scheme: dark; }' in page
+    assert "main { scrollbar-width: thin; scrollbar-color: var(--line) transparent; }" in page
 
 
 def test_names_skips_a_directory_with_no_index(tmp_path, monkeypatch):

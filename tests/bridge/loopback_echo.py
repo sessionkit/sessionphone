@@ -115,6 +115,8 @@ def isolate(home=None):
         # the first-ever-call wait (models downloading) is not under test:
         # under a fresh HOME it would probe the STT and play a say line
         "DC_FIRST_CALL_WAIT": "off",
+        # no agent stands behind the rig, and whether one does is not under test
+        "DC_NOBODY_LINE": "off",
         # the bot's own box, named here: unset, bot_box() runs `message path`
         "DC_BOT_BOX": str(home / "no-bot-box"),
     })

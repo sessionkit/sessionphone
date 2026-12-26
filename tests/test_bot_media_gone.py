@@ -3,8 +3,8 @@ plainly, never with an ImportError traceback (PHONE-145).
 
 PHONE-10 moved aiortc, aioice, av, numpy, websockets and cryptography into the
 optional `media` extra. Its guard is CLI-side (`media.require()` in `bot run`
-and `bot install`); the bot itself, run as launchd runs it
-(`python -m sessionphone.bridge.bot AGENT`), never checks. Two halves:
+and `bot install`); the bot module itself (`python -m sessionphone.bridge.bot
+AGENT`, what `bot run` execs, PHONE-342) never checks. Two halves:
 
   (A) PHONE-48 F5: a chat-only bot (DC_CALLS=off) cannot start on the light
       core. bot.py imports bridge.calls unconditionally, and calls.py imports

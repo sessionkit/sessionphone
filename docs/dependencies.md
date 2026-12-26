@@ -10,7 +10,7 @@ link here. The full resolved set, every package at the version this repo is test
   your phone. The plugin's launcher, or `uv tool install
   'sessionphone[media]'`, brings the Python packages, the media pack
   included.
-- **Optional:** the speech server, ears, `session`, Tailscale and
+- **Optional:** the speech server, ears, `session`, tmux, Tailscale and
   `swiftc`. macOS brings the few other tools the bot runs.
 - **Pending a ruling:** Homebrew and ffmpeg. Whether they are required is
   not decided yet; their entries say what uses each one today ([pending a
@@ -22,7 +22,8 @@ link here. The full resolved set, every package at the version this repo is test
 
 Required means a default command fails without it. Optional means a feature
 you turn on needs it, or a command still works without it but does less.
-sessionphone uses neither tmux nor notmuch.
+sessionphone does not use notmuch, and reads one thing from tmux, where the
+session runs in it.
 
 ## Required
 
@@ -45,7 +46,7 @@ The Python packages, and what each one is for:
   nothing else installs it.
 - segno 1.6.6 or later: the QR codes `qr` and `invite` print.
 - The `media` extra, for `bot install`, `bot run`, `web` and `web enrol`:
-  aiortc 1.15.0, aioice 0.10.2 and av 17.1.0, pinned, the WebRTC stack
+  aiortc 1.18.0, aioice 0.15.1 and av 17.1.0, pinned, the WebRTC stack
   calls run on; numpy 2 or later; websockets 16, for `sessionphone web`;
   cryptography 42 or later, which checks the web page's passkeys. av also
   turns a voice note that isn't wav into wav before the bot posts it to the
@@ -67,12 +68,14 @@ gives the sizes, and what a failed fetch leaves.
 | The speech server | Hearing a caller, and the voice notes' text: the bot posts the caller's speech to `DC_STT_URL`, by default `127.0.0.1:8890`. The bot's replies in the voice `DC_VOICE` names, from the same server. The first call waits while the server downloads its speech models. | A call connects, and the agent does not hear the caller; `bot install` says so on its `hearing:` line. A voice note reaches the agent as "[voice note - transcription failed]". The bot speaks with macOS `say`, and logs that it did. | sessionphone does not install it. With Session Kit it is the kit's own, from `ears services install` ([sessionvoice][pkg-voice]); standalone, VoiceMode's. | Its installer's own upgrade: under Session Kit, `ears services install` again after `uv tool upgrade sessionkit`. |
 | `ears`, from [sessionvoice][pkg-voice] | Turn previews (`DC_PREVIEWS=1`) and hearing a call through ears in the bot's own process (`DC_EARS=1`), both off by default. The first call's wait, and `bot install`'s `hearing:` line, which ask `ears services weights` whether the speech models are on the Mac yet. | Calls are heard and answered as they are. The first call has no wait line while the models download, and the `hearing:` line does not say whether they are downloading. | `uv tool install sessionvoice`, or Session Kit. | `uv tool upgrade sessionvoice`, or `uv tool upgrade sessionkit`. |
 | `session`, from [sessiontools][pkg-tools] | `bot install`, which asks `session start --list-agents` whether an agent file names the bot's agent. | The install says it found no agent file, and goes on. | `uv tool install sessiontools`, or Session Kit. | `uv tool upgrade sessiontools`, or `uv tool upgrade sessionkit`. |
+| tmux | The Session View, for the title of the ask the agent holds, under its name in the app. Where the session runs in a tmux pane, the view asks the pane for its `@ask_title`, which [atomnote](https://atomnote.ai) puts there. | The line says "Working", with no title. | You have it already if you run sessions in it; else Homebrew. | `brew upgrade tmux`. |
 | [Tailscale][tailscale] | `sessionphone web`: the address a phone can open, and `tailscale serve` in front of the page. `web enrol`'s QR. | No QR: "no address a phone can open"; type the enrol code, or pass `--origin`. | The Tailscale app. | The app's own update. |
 | `swiftc`, from Apple's Command Line Tools | The text the bot reads off a picture, through macOS Vision. The bot builds its reader with it once. | The bot logs "IMGTEXT off: no swiftc", and a picture reaches the agent without its text. | `xcode-select --install`. | Software Update. |
 
 macOS itself brings the rest: `curl`, which the bot posts to the speech
 server with; `say`, its voice when no speech server answers; and
-`launchctl`, for the bot's launchd job.
+`launchctl`, for the bot's launchd job. On Linux `systemctl`, with a systemd
+that runs for your user, does what `launchctl` does.
 
 ## Pending a ruling
 

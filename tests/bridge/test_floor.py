@@ -223,7 +223,8 @@ def _words_session():
     s.voice = calls.PipVoiceTrack()
     s.clock = Clock()
     s.voice.floor = Floor(lambda: True, GAP, CAP, s.clock)
-    s.echo = types.SimpleNamespace(check=lambda text: None)
+    s.echo = types.SimpleNamespace(check=lambda text: None, phrase=lambda *a: None)
+    s.phrases = []
     s.heard = types.SimpleNamespace(partial=lambda *a, **k: None)
     s.previews, s._turn_arm = None, lambda: None
     return s

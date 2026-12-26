@@ -60,7 +60,6 @@ def rig(monkeypatch, tmp_path, launchd, given_seat):
     monkeypatch.setattr(service.paths, "ensure_private", lambda *a, **k: None)
     monkeypatch.setattr(service, "plist_path", lambda name=None: tmp_path / "job.plist")
     monkeypatch.setattr(service, "legacy_plist_path", lambda name=None: tmp_path / "legacy.plist")
-    monkeypatch.setattr(service, "named_python", lambda: "/venv/libexec/session-phone")
     monkeypatch.setattr(service, "ears_src", lambda: None)
     return root
 
@@ -98,9 +97,9 @@ def test_the_log_folder_is_the_bots_own_under_the_kit(home_is_tmp):
 def test_the_job_writes_launchds_log_in_the_bots_folder(monkeypatch, home_is_tmp):
     monkeypatch.setattr(service, "ears_src", lambda: None)
     given = {"SESSIONPHONE_ROOT": str(home_is_tmp / ".sessionkit/phone/state")}     # the default root
-    j = service.job("ada", python="/bin/true", given=given)
+    j = service.job("ada", entry="/bin/true", given=given)
     assert j["StandardOutPath"] == j["StandardErrorPath"] == str(kit_log("ada", name="bot.launchd.log"))
-    j = service.job("ada", python="/bin/true", given={**given, "DC_PROFILE": "public"})
+    j = service.job("ada", entry="/bin/true", given={**given, "DC_PROFILE": "public"})
     assert j["StandardErrorPath"] == str(kit_log("ada", "public", "bot.launchd.log"))
     assert "/state/" not in str(j["StandardErrorPath"])     # out of the root
 
@@ -253,8 +252,8 @@ def test_uninstall_of_an_older_job_removes_no_log(rig, tmp_path, launchd):
 def test_two_profiles_of_one_bot_never_share_a_log(monkeypatch, tmp_path):
     monkeypatch.setattr(service, "ears_src", lambda: None)
     given = {"SESSIONPHONE_ROOT": str(tmp_path / "root")}
-    default = service.job("ada", python="/bin/true", given=given)
-    public = service.job("ada", python="/bin/true", given={**given, "DC_PROFILE": "public"})
+    default = service.job("ada", entry="/bin/true", given=given)
+    public = service.job("ada", entry="/bin/true", given={**given, "DC_PROFILE": "public"})
     assert default["StandardErrorPath"] != public["StandardErrorPath"]
     a, b = dc_env.log_file({}, agent="ada"), dc_env.log_file({"DC_PROFILE": "public"}, agent="ada")
     assert a != b and a.parent != b.parent                              # each in its own folder
@@ -264,7 +263,7 @@ def test_two_profiles_of_one_bot_never_share_a_log(monkeypatch, tmp_path):
 def test_two_bots_never_share_a_log(monkeypatch, tmp_path):
     monkeypatch.setattr(service, "ears_src", lambda: None)
     given = {"SESSIONPHONE_ROOT": str(tmp_path / "root")}
-    ada, bob = service.job("ada", python="/bin/true", given=given), service.job("bob", python="/bin/true", given=given)
+    ada, bob = service.job("ada", entry="/bin/true", given=given), service.job("bob", entry="/bin/true", given=given)
     assert ada["StandardErrorPath"] != bob["StandardErrorPath"]
     assert dc_env.log_file({}, agent="ada") != dc_env.log_file({}, agent="bob")
 
@@ -293,7 +292,7 @@ def test_a_root_not_the_default_keeps_both_logs_under_it(own_root, home_is_tmp):
     assert paths.log_dir("ada", root=own_root) == own_root / "log" / "ada"
     assert dc_env.log_file(agent="ada") == root_log(own_root, "ada")
     assert dc_env.log_for_reader(agent="ada") == root_log(own_root, "ada")
-    j = service.job("ada", python="/bin/true")
+    j = service.job("ada", entry="/bin/true")
     assert j["StandardOutPath"] == j["StandardErrorPath"] == str(root_log(own_root, "ada", name="bot.launchd.log"))
     assert service.log_paths("ada") == (root_log(own_root, "ada"), root_log(own_root, "ada", name="bot.launchd.log"))
     assert not _kit_log_tree(home_is_tmp).exists()
@@ -304,7 +303,7 @@ def test_a_bot_under_its_own_root_writes_nothing_in_the_kits_log_tree(own_root, 
     monkeypatch.setattr(bot, "LOG", dc_env.log_file(agent="ada"))
     bot.log("a test bot's first line")
     assert root_log(own_root, "ada").read_text().endswith(" a test bot's first line\n")
-    paths.make_log_dir(Path(service.job("ada", python="/bin/true")["StandardErrorPath"]).parent)
+    paths.make_log_dir(Path(service.job("ada", entry="/bin/true")["StandardErrorPath"]).parent)
     assert root_log(own_root, "ada").parent.is_dir() and _mode(root_log(own_root, "ada").parent) == 0o700
     assert not _kit_log_tree(home_is_tmp).exists()
 
@@ -322,7 +321,7 @@ def test_dc_root_wins_over_sessionphone_root_for_the_logs(own_root, tmp_path, ho
     other = tmp_path / "dc-root"
     assert dc_env.log_file({"DC_ROOT": str(other), "SESSIONPHONE_ROOT": str(own_root)},
                            agent="ada") == root_log(other, "ada")
-    j = service.job("ada", python="/bin/true", given={"SESSIONPHONE_ROOT": str(own_root), "DC_ROOT": str(other)})
+    j = service.job("ada", entry="/bin/true", given={"SESSIONPHONE_ROOT": str(own_root), "DC_ROOT": str(other)})
     assert j["StandardErrorPath"] == str(root_log(other, "ada", name="bot.launchd.log"))
     for profile in ("", "public"):        # the bot itself, as it binds LOG at import
         assert _bot_log_bound({"DC_ROOT": str(other)}, profile) == str(root_log(other, "ada", profile))
@@ -350,7 +349,7 @@ def test_a_root_phone_json_keeps_is_followed_too(monkeypatch, tmp_path, home_is_
 def test_a_named_profile_has_its_own_folder_under_the_root(own_root):
     a, b = dc_env.log_file(agent="ada"), dc_env.log_file({"DC_PROFILE": "public"}, agent="ada")
     assert b == root_log(own_root, "ada", "public") and a.parent != b.parent
-    j = service.job("ada", python="/bin/true", given={"SESSIONPHONE_ROOT": str(own_root), "DC_PROFILE": "public"})
+    j = service.job("ada", entry="/bin/true", given={"SESSIONPHONE_ROOT": str(own_root), "DC_PROFILE": "public"})
     assert j["StandardErrorPath"] == str(root_log(own_root, "ada", "public", "bot.launchd.log"))
 
 
@@ -376,7 +375,7 @@ def test_the_default_root_named_any_way_keeps_the_kits_folder(spelt, home_is_tmp
     assert paths.is_default_root(root)
     assert paths.log_dir("ada", root=root) == _kit_log_tree(home_is_tmp) / "ada"
     assert dc_env.log_file({"SESSIONPHONE_ROOT": root}, agent="ada") == kit_log("ada")
-    j = service.job("ada", python="/bin/true", given={"SESSIONPHONE_ROOT": root, "DC_PROFILE": "public"})
+    j = service.job("ada", entry="/bin/true", given={"SESSIONPHONE_ROOT": root, "DC_PROFILE": "public"})
     assert j["StandardErrorPath"] == str(kit_log("ada", "public", "bot.launchd.log"))
 
 

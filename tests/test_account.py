@@ -133,6 +133,9 @@ class _SetupAccount:
     def set_config(self, key, value):
         self.set_calls.append((key, value))
 
+    def get_config(self, key):
+        return next((v for k, v in reversed(self.set_calls) if k == key), None)
+
     def init_transports(self, *qr):
         self.transports.append(qr)
         self.configured = True
@@ -156,15 +159,15 @@ class _SetupAccount:
 
 
 @pytest.mark.parametrize("configured", [False, True], ids=["fresh", "existing"])
-def test_setup_never_sets_the_bot_flag(root, monkeypatch, configured) -> None:
+def test_setup_never_turns_the_bot_flag_on(root, monkeypatch, configured) -> None:
     acct = _SetupAccount(configured)
     monkeypatch.setattr(account, "_open", lambda create=False: iter([acct]))
     root.mkdir(mode=0o700)
     out = account.setup("Test Agent", status="on call")
     assert out["created"] is (not configured)
     assert acct.transports == ([()] if not configured else [])
-    assert [k for k, _ in acct.set_calls] == ["displayname", "selfstatus"]
-    assert all(k != "bot" for k, _ in acct.set_calls)
+    assert [k for k, _ in acct.set_calls] == ["bot", "displayname", "selfstatus"]
+    assert all(v == "0" for k, v in acct.set_calls if k == "bot")
 
 
 def test_setup_gives_the_invite_after_its_first_look_at_the_mailbox(root, monkeypatch) -> None:

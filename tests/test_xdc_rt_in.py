@@ -213,10 +213,13 @@ def test_skips_are_logged_once_per_10s_per_msg_and_reason_with_a_count(rt_in):
 # --- rule 3 and DC_XDC_MATCH, as for taps --------------------------------------------
 
 def test_a_state_payload_is_dropped_and_its_content_not_logged(rt_in):
-    send(rt_in, {"kind": "state", "secret": "s3"}, {"kind": "desk-state"}, {"kind": "stateful"})
+    # No temp path spells it ("s3" was in one host's $TMPDIR), and no quote or backslash is in
+    # it: a leak of the raw bytes goes through repr, which would escape one and hide the leak.
+    secret = "state-secret-9q"
+    send(rt_in, {"kind": "state", "secret": secret}, {"kind": "desk-state"}, {"kind": "stateful"})
     assert [r["payload"] for r in lines(rt_in.path)] == [{"kind": "stateful"}]
     assert any(x.startswith(f"XDC RT STATE msg {MID}") for x in rt_in.logged)
-    assert not [x for x in rt_in.logged if "s3" in x]
+    assert not [x for x in rt_in.logged if secret in x]
 
 
 def test_dc_xdc_match_filters_realtime_data_too(rt_in, monkeypatch):

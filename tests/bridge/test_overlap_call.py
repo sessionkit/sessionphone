@@ -370,12 +370,15 @@ def test_a_new_call_logs_its_own_id_from_its_first_line(tmp_path, monkeypatch) -
     monkeypatch.setattr(calls, "RING", False)
     monkeypatch.setattr(calls.seatmail, "id_host", lambda: "test")
     monkeypatch.setattr(calls.keygate, "caller", lambda *a, **k: True)
+    monkeypatch.setattr(calls, "NOBODY_LINE", True)
+    monkeypatch.setattr(calls.nobody, "gone", lambda log: log("asked in a thread"))
 
     async def names(self):
         self.chat_name, self.caller = "Owner", "owner"
     monkeypatch.setattr(calls.CallSession, "_names", names)
 
     async def no_pc(self):
+        await self.nobody_asked
         raise RuntimeError("the rig stops here, after the setup lines")
     monkeypatch.setattr(calls.CallSession, "_build_pc", no_pc)
     m, t = _loop_manager()
@@ -385,8 +388,8 @@ def test_a_new_call_logs_its_own_id_from_its_first_line(tmp_path, monkeypatch) -
         assert _wait(lambda: account.ended == [NEW]), lines
     finally:
         _stop(m, t)
-    mine = [ln for ln in lines if "INCOMING" in ln or "session failed" in ln]
-    assert len(mine) == 2, lines
+    mine = [ln for ln in lines if "INCOMING" in ln or "session failed" in ln or "asked in a thread" in ln]
+    assert len(mine) == 3, lines
     for ln in lines:
         assert ln.endswith(f"[call {NEW}]"), f"a line of call {NEW} carries another stamp: {ln!r}"
 

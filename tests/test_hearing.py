@@ -399,7 +399,6 @@ def rig(monkeypatch, tmp_path, launchd, given_seat):
     monkeypatch.setenv("SESSIONPHONE_ROOT", str(root))
     monkeypatch.setattr(service.paths, "ensure_private", lambda *a, **k: None)
     monkeypatch.setattr(service, "plist_path", lambda name=None: tmp_path / "job.plist")
-    monkeypatch.setattr(service, "named_python", lambda: "/venv/libexec/session-phone")
     monkeypatch.setattr(service, "ears_src", lambda: None)
     monkeypatch.setattr(dc_env.socket, "getfqdn", lambda: "mac.example.net")
     return launchd
@@ -722,6 +721,7 @@ class _StubSTT(BaseHTTPRequestHandler):
         pass
 
 
+@pytest.mark.needs_localhost
 @pytest.mark.skipif(not __import__("shutil").which("curl"), reason="needs curl")
 def test_a_stub_server_on_an_ephemeral_port_is_allowed_end_to_end(stt_tripwire):
     """The design's manual run (review D3), as a test: the probe, real curl, a stub

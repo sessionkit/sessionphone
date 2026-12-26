@@ -46,7 +46,6 @@ def rig(monkeypatch, tmp_path, launchd, given_seat):
     monkeypatch.setenv("DC_AGENT", "ada")
     monkeypatch.setenv("SESSIONPHONE_ROOT", str(tmp_path / "root"))
     monkeypatch.setattr(service.paths, "ensure_private", lambda *a, **k: None)
-    monkeypatch.setattr(service, "named_python", lambda: "/venv/libexec/session-phone")
     monkeypatch.setattr(dc_env.socket, "getfqdn", lambda: "mac.example.net")
     callers = tmp_path / "callers.txt"
     callers.write_text("owner@phone.example.org\n")
@@ -67,7 +66,7 @@ def agents(rig) -> pathlib.Path:
 def write_legacy(rig, **env_changes) -> pathlib.Path:
     """A legacy plist as 0.1.0 wrote it from this same shell (the job it would
     write now, under the old label), with ENV_CHANGES applied (None drops)."""
-    j = service.job("ada", python="/venv/libexec/session-phone")
+    j = service.job("ada", entry="/venv/bin/sessionphone")
     j["Label"] = OLD
     for k, v in env_changes.items():
         if v is None:
