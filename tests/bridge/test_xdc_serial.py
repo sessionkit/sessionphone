@@ -88,7 +88,7 @@ def test_serial_counts_across_messages_do_not_matter(fresh):
     mailed, _ = fresh
     msg = FakeMessage(_updates(5, first=5) + _updates(1, first=1000))
     bot.xdc_update(FakeAccount(msg), Event(844, status_update_serial=1000))
-    assert len(mailed) == 1 and mailed[0][3].endswith('{"from": "xdc", "tap": 1000}')
+    assert len(mailed) == 1 and '{"from": "xdc", "tap": 1000}\n' in mailed[0][3]
 
 
 @pytest.mark.parametrize("fields", [
@@ -162,7 +162,7 @@ def test_echo_pushed_before_restart_is_not_replayed(fresh):
     msg = FakeMessage(_updates(3) + [{"serial": 4, "payload": push, "info": ""}]
                       + _updates(1, first=5))
     bot.xdc_update(FakeAccount(msg), Event(844, status_update_serial=5))
-    assert len(mailed) == 1 and mailed[0][3].endswith('{"from": "xdc", "tap": 5}')
+    assert len(mailed) == 1 and '{"from": "xdc", "tap": 5}\n' in mailed[0][3]
 
 
 def test_handle_events_routes_the_event_to_xdc_update():

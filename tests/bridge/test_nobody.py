@@ -408,7 +408,7 @@ def desk(monkeypatch, tmp_path):
     monkeypatch.setattr(bot, "mail_in", lambda *a, **k: ns.order.append("mailed"))
     monkeypatch.setattr(bot, "request_in", lambda *a, **k: ns.order.append("request"))
     monkeypatch.setattr(bot, "message_text", lambda *a, **k: "hello")
-    monkeypatch.setattr(bot, "chat_channel", lambda *a: None)
+    monkeypatch.setattr(bot, "chat_channel", lambda *a: bot.Channel("owner"))
     monkeypatch.setattr(bot, "approval_in", lambda *a: None)
     monkeypatch.setattr(bot, "remember", lambda mid: None)
     monkeypatch.setattr(bot, "SEEN", tmp_path / "seen")

@@ -66,6 +66,7 @@ NO_FROM = {"app": "tm", "kind": "beat"}
 
 
 REAL_MAIL_IN = bot.mail_in
+LISTED = bot.Channel("CH", "", None)
 
 
 def _write(path, text, mode=0o600):
@@ -332,7 +333,7 @@ def route(monkeypatch, tmp_path):
     monkeypatch.setattr(bot, "XDC_LOOKUP", {"failed": 0})
     monkeypatch.setattr(bot, "_SAID_ONCE", set())
     monkeypatch.setattr(bot, "mail_in", lambda *a, **k: mailed.append((a, k)))
-    monkeypatch.setattr(bot, "chat_channel", lambda *a: "CH")
+    monkeypatch.setattr(bot, "chat_channel", lambda *a: LISTED)
     monkeypatch.setattr(bot, "log", logged.append)
     return mailed, logged
 
@@ -358,8 +359,8 @@ def test_a_registered_app_we_shared_is_mailed_to_its_box(route, monkeypatch, tmp
     _send([NOTES])
     [(args, kw)] = mailed
     assert args[1] == 7 and args[2] == "Annotate"
-    assert args[3] == f"(tapped in the app)  {json.dumps(NOTES)}".strip()
-    assert kw["to"] == "pat" and kw["kind"] == "webxdc" and kw["channel"] == "CH"
+    assert f"(tapped in the app)  {json.dumps(NOTES)}\n" in args[3]
+    assert kw["to"] == "pat" and kw["kind"] == "webxdc" and kw["channel"] == LISTED
     assert kw["headers"] == {"X-Delta-Chat-App": "Annotate", "X-Delta-Chat-App-Msg-Id": "1001"}
     assert not path.exists()
 
@@ -389,7 +390,7 @@ def test_a_registered_name_someone_else_shared_is_the_default_path(route):
 def test_a_rows_match_picks_what_is_mailed(route):
     mailed, logged = route
     _send([NOTES, DOC, ACK])
-    assert [a[3] for a, _ in mailed] == [f"(tapped in the app)  {json.dumps(NOTES)}".strip()]
+    assert [f"(tapped in the app)  {json.dumps(NOTES)}\n" in a[3] for a, _ in mailed] == [True]
     assert sum("not a tap by Annotate's match" in ln for ln in logged) == 2
 
 
@@ -522,7 +523,7 @@ def test_a_registered_skip_logs_the_payload_only_off_the_public_profile(route, m
 def test_a_registered_apps_update_reaches_seatmail_send_at_its_box(route, monkeypatch):
     monkeypatch.setattr(bot, "mail_in", REAL_MAIL_IN)
     monkeypatch.setattr(bot.dc_env, "MAILTO", "the-agents-own-box")     # whatever this host's is
-    # the real mail_in reads the channel's fields: route's "CH" is a bare string
+    # a name of its own, which the header must carry
     monkeypatch.setattr(bot, "chat_channel", lambda *a: bot.Channel("chan", "", None))
     sent = []
     monkeypatch.setattr(bot.seatmail, "send", lambda to_, subject, body, **k: (

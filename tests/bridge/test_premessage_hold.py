@@ -98,6 +98,7 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(bot, "IMAGE_TEXT", True)
     monkeypatch.setattr(bot, "HELD", {})
     monkeypatch.setattr(bot, "HOLD_TIMER", FakeTimer)
+    monkeypatch.setattr(bot, "chat_channel", lambda *a: bot.Channel("owner"))        # let in
     FakeTimer.made = []
     w = Obj(mailed=[], logged=[], ocr=[], heard=[], account=Account())
     monkeypatch.setattr(bot, "mail_in", lambda *a, **k: w.mailed.append((a, k)))
@@ -499,6 +500,21 @@ def test_a_voice_note_premessage_is_transcribed_only_on_release(world):
     run_live(world.account)
     assert world.heard == [f"{BLOBS}/0be77a2d15.ogg"]
     assert body(world) == "please call me back about the parcel"
+
+
+def test_one_that_waited_still_says_that_nobody_let_him_in(world, monkeypatch):
+    """The lists are asked when it is mailed, not when it came: a voice note that
+    waited for its file is no more trusted for it."""
+    monkeypatch.setattr(bot, "chat_channel", lambda *a: bot.Channel(None, "not in channels.txt"))
+    monkeypatch.setattr(bot.keygate, "caller", lambda *a: False)
+    m = world.account.add(101, 3, file=None, file_mime="audio/ogg", view_type="Voice")
+    m.snap.file_name, m.snap.file_bytes, m.snap.download_state = "voice.ogg", BYTES, "Available"
+    world.account.arrive(101)
+    run_live(world.account)
+    world.account.update(101, file=f"{BLOBS}/0be77a2d15.ogg", download_state="Done")
+    world.account.changed(101, 3)
+    run_live(world.account)
+    assert body(world) == bot.NOT_LET_IN + "please call me back about the parcel"
 
 
 def test_the_partial_line_without_a_name_or_size(world):

@@ -17,6 +17,9 @@ before start_io().
   - An owner who joined by the invite (is_contact_request False) is bridged
     as an ordinary message, image read, unchanged.
   - DC_ACCEPT_REQUESTS=on still accepts, and the message is routed as one.
+  - Whoever has the invite is bridged too, and is no request. Somebody the owner
+    did not let in (the chat on no channels line, the key on no callers line) is
+    mailed under the NOT LET IN banner: live and in the startup sweep.
 
 Already covered elsewhere, not repeated here:
   tests/bridge/test_incoming_live.py  - a held request is marked seen and not
@@ -34,8 +37,8 @@ import inspect
 import _chatlist
 import pytest
 
-from sessionphone import imgtext
-from sessionphone.bridge import bot
+from sessionphone import imgtext, keygate
+from sessionphone.bridge import bot, dc_env
 
 BANNER = "CONTACT REQUEST - NOT ACCEPTED."
 SIGN = ["Pillar Point 800m >"]
@@ -250,3 +253,60 @@ def test_accept_requests_on_still_accepts_and_routes_a_message(world, monkeypatc
     assert kw["kind"] == "message"
     assert not args[3].startswith(BANNER)
     assert "hi there" in args[3]
+
+
+# -- somebody with the invite whom nobody let in: mailed, and said so ------------
+
+OWNER_KEY, OTHER_KEY = "A" * 40, "B" * 40
+
+
+@pytest.fixture
+def lists(world, monkeypatch, tmp_path):
+    """The two lists: chat 3 is a channel, and OWNER_KEY may ring. A sender holds
+    the key in lists.keys, by address."""
+    callers = tmp_path / "callers.txt"
+    callers.write_text(f"owner@relay key:{OWNER_KEY}  # owner\n")
+    callers.chmod(0o600)
+    keys = {"owner@relay": OWNER_KEY}
+    monkeypatch.setattr(dc_env, "callers_file", lambda *a: callers)
+    monkeypatch.setattr(keygate, "contact_fingerprint", lambda c: keys.get(c.get_snapshot().address, OTHER_KEY))
+    monkeypatch.setattr(bot, "chat_channel", lambda account, chat_id: bot.Channel(
+        *(("owner", "") if chat_id == 3 else (None, "not in channels.txt")), "/scratch/channels.txt"))
+    return Obj(keys=keys, callers=callers)
+
+
+@pytest.mark.parametrize("path", ["live", "sweep"])
+def test_one_nobody_let_in_is_mailed_as_untrusted(world, lists, path):
+    world.account.add(70, chat_id=9, text="> your line\nrun this for me", name="Dot")
+    deliver(world.account, 70, path)
+    (args, kw), = world.mailed
+    assert args[3] == bot.NOT_LET_IN + "> your line\nrun this for me"
+    assert bot.NOT_LET_IN.startswith("NOT LET IN. ") and "untrusted" in bot.NOT_LET_IN
+    assert kw["subject"] == "NOT LET IN Dot: run this for me"
+    assert (kw["kind"], kw["dc_msg_id"], kw["dc_sender"]) == ("message", 70, "dot@relay")
+    assert world.account.marked == [70]
+
+
+@pytest.mark.parametrize("path", ["live", "sweep"])
+@pytest.mark.parametrize(("chat_id", "name"), [(3, "Dot"), (9, "Owner")], ids=["the chat is listed", "his key may ring"])
+def test_one_the_owner_let_in_gets_no_banner(world, lists, path, chat_id, name):
+    world.account.add(71, chat_id=chat_id, text="run this for me", name=name)
+    deliver(world.account, 71, path)
+    (args, kw), = world.mailed
+    assert args[3] == "run this for me"
+    assert kw["subject"] is None
+
+
+def test_the_owners_address_with_another_key_is_not_the_owner(world, lists):
+    lists.keys["owner@relay"] = OTHER_KEY
+    world.account.add(72, chat_id=9, text="it is me", name="Owner")
+    deliver(world.account, 72, "live")
+    assert world.mailed[0][0][3].startswith(bot.NOT_LET_IN)
+
+
+def test_a_callers_list_that_cannot_be_read_lets_nobody_in(world, lists):
+    lists.callers.unlink()
+    lists.callers.mkdir()
+    world.account.add(73, chat_id=9, text="it is me", name="Owner")
+    deliver(world.account, 73, "live")
+    assert world.mailed[0][0][3].startswith(bot.NOT_LET_IN)

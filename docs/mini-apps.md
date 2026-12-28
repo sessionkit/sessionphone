@@ -136,6 +136,11 @@ dc-xdc-realtime --feed 345 --stop                     # and stops
 
 - **Taps** (status updates the app sends) go to the file `DC_XDC_IN`
   names: the [README][readme]'s "App taps".
+  Without it each tap is a mail to the agent. The mail says that an app sent
+  it, since nobody can tell who tapped, and begins `NOT LET IN` when the chat
+  is not on the channels list.
+- **A chat request that nobody accepted** gives no taps at all: no mail, no
+  line in a file, no row's box. `bot.log` counts them.
 - **Realtime data** the app sends goes to the file `DC_XDC_RT_IN` names:
   the [README][readme]'s "Realtime data from an app".
 - Neither carries a sender: never trust a payload's `from`.

@@ -321,7 +321,7 @@ def test_a_fault_is_never_a_yes_and_never_raises(line, monkeypatch, tmp_path):
 def test_both_ways_in_judge_before_they_mail():
     """The live path and the start-up sweep: each passes the verdict's header on."""
     src = pathlib.Path(bot.__file__).read_text()
-    assert src.count("judged = approval_in(") == 2 and src.count("headers=judged)") == 2
+    assert src.count("judged = approval_in(") == 2 and src.count(", judged)\n") == 2 and src.count("headers=judged)") == 1
 
 
 # --- the phone's key

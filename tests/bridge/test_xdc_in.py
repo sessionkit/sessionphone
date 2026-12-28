@@ -286,7 +286,7 @@ def test_without_dc_xdc_in_every_tap_is_mailed_and_no_file_is_made(monkeypatch, 
     monkeypatch.chdir(tmp_path)
     _run([TM_BEAT, SET_TAP])
     assert [m[:3] for m in mailed] == [("webxdc", 7, "webxdc")] * 2
-    assert mailed[0][3] == f"(tapped in the app)  {json.dumps(TM_BEAT)}"
+    assert f"(tapped in the app)  {json.dumps(TM_BEAT)}\n" in mailed[0][3]
     assert list(tmp_path.iterdir()) == []
 
 
@@ -358,7 +358,7 @@ def test_state_is_dropped_from_mail_and_stateful_is_not(monkeypatch):
     monkeypatch.setattr(bot, "XDC_IN", None)
     monkeypatch.setattr(bot, "XDC_MATCH", [])
     monkeypatch.setattr(bot, "mail_in", lambda *a, **k: mailed.append(a))
-    monkeypatch.setattr(bot, "chat_channel", lambda *a: None)
+    monkeypatch.setattr(bot, "chat_channel", lambda *a: bot.Channel("CH", "", None))
     monkeypatch.setattr(bot, "log", logged.append)
     _run([{"kind": "state"}, {"kind": "x-state"}, STATEFUL])
     assert len(mailed) == 1 and '"kind": "stateful"' in mailed[0][3]

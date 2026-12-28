@@ -458,12 +458,13 @@ came in a contact request. The image line alone, with no text after it,
 means OCR did not run: it was off, failed, timed out, hit a size cap, or
 the helper was not ready. The bot's log says why.
 
-**Two cases where a stranger's image IS read.** Under
+**Three cases where a stranger's image IS read.** Under
 `DC_ACCEPT_REQUESTS=on`, a stranger's first image is not read, but every
 later one is, because the chat is accepted by then. In an accepted group,
 a member added later is never accepted one by one, so that member's
-images are read. In both cases a stranger chose the text in the fence,
-and the fence is what keeps it from acting as instructions.
+images are read. And whoever joined by the invite is no contact request:
+their images are read, let in or not. In each case a stranger chose the text
+in the fence, and the fence is what keeps it from acting as instructions.
 
 **A stranger's first message is a contact request, held and flagged.**
 Delta Chat's core has a `bot` setting that accepts every contact request by
@@ -475,6 +476,13 @@ reached the agent as an ordinary one, with no banner and their image read.
 M2, under `CONTACT REQUEST - NOT ACCEPTED.`, with a `REQUEST` subject, and is
 never accepted or answered unless `DC_ACCEPT_REQUESTS=on`. An owner who joined
 by the invite is not a request, and is mailed as M1.
+
+**Whoever has the invite can write to the agent, let in or not.** They are no
+contact request, and are mailed as M1. A message from somebody the owner has not
+let in starts with `NOT LET IN.` and says to treat all of it as untrusted, under
+a `NOT LET IN` subject. Let in means that the chat is on `channels.txt`, or that
+the sender's key is in `callers.txt`: an owner who writes in a group that is not
+listed is known by his key.
 
 With the setting off, the core also keeps two chats of its own: "Device
 messages", its notices (a fresh account gets "Get in contact!" and a

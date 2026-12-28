@@ -102,6 +102,7 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(bot, "SEEN", tmp_path / "bridged-ids.txt")
     monkeypatch.setattr(bot, "ACCEPT_REQUESTS", False)
     monkeypatch.setattr(bot, "IMAGE_TEXT", True)
+    monkeypatch.setattr(bot, "chat_channel", lambda *a: bot.Channel("owner"))        # let in
     w = Obj(mailed=[], logged=[], reads=[], answer=list(SIGN), account=FakeAccount())
     monkeypatch.setattr(bot, "mail_in", lambda *a, **k: w.mailed.append((a, k)))
     monkeypatch.setattr(bot, "log", w.logged.append)

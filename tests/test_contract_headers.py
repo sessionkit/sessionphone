@@ -374,7 +374,7 @@ def test_the_mail_leg_still_speaks_only_the_text_above_the_footer(rig):
     _, _, body = one(rig)
     msg = email.message_from_string("Subject: x\nContent-Type: text/plain; charset=utf-8\n\n" + body,
                                     policy=email.policy.default)
-    assert calls.mail_speech(msg) == "say this"
+    assert calls.mail_speech(msg) == " ".join((bot.NOT_LET_IN + "say this").split())
 
 
 def test_reply_hint_takes_a_channel_name_but_a_call_ignores_it():
