@@ -1004,7 +1004,7 @@ def flat(text):
 LINE_FACTS = ("Ears-Rule", "Ears-Said", "Ears-Said-Asked", "Ears-Said-Id")
 
 
-def line_headers(text, start, end, guests=()):
+def line_headers(text, start, end, guests=(), owner=False):
     """The call line's facts for one turn: its times, and sessionvoice's say
     of each seat. {} with no ears to import.
 
@@ -1012,7 +1012,10 @@ def line_headers(text, start, end, guests=()):
     times as one said in a room: the seat's name wakes it, and a turn with no
     name does only for a short while after its last line. With nobody else on
     the call every turn is for the seat that holds it, so the turn goes as
-    plain mail To that seat, which wakes it."""
+    plain mail To that seat, which wakes it.
+
+    OWNER: the owner is at the other end. Their agent's pager then gives the
+    line that names their paired phone; without it, "speaker not checked"."""
     if call_facts is None:
         return {}
     def iso(t):
@@ -1029,6 +1032,8 @@ def line_headers(text, start, end, guests=()):
         out = {k: out[k] for k in ("Ears-Kind", "Ears-Source", "Ears-Start", "Ears-End")}
     if not guests:
         del out["Ears-Start"], out["Ears-End"]
+    if owner:
+        out["Ears-Caller"] = "owner"
     return out
 
 
@@ -2288,6 +2293,7 @@ class CallSession:
     nobody = False       # >>> nobody: no agent hears this call; it is told so and ended
     nobody_asked = None  # the question while it is out
     caller_addr = ""     # the caller's address, for the owner's own words
+    owner_call = False   # the other end is the owner, by their key: each turn's mail says so
     caller_muted = False  # >>> caller-mute: the mute state last told to the seat; a call starts unmuted
     unmuted_at = 0.0      # >>> no-sound: when they last unmuted: a gap counts from there, not from before the mute
     no_sound_since = None  # ... when the gap began that the seat was told of; None = told of none
@@ -2598,6 +2604,8 @@ class CallSession:
                 self.caller = self.chat_name       # a 1:1 chat is named after the other side
         except Exception:
             log("could not name the caller:\n" + traceback.format_exc())
+        self.owner_call = await loop.run_in_executor(
+            None, lambda: keygate.is_owner(self.account, self.chat_id, CALLERS_FILE, log))
 
     def _ice_servers(self):
         """The relay's STUN and TURN servers, from core. The demo's is its
@@ -3470,7 +3478,8 @@ class CallSession:
                                       reply_to=dc_env.ADDR,
                                       cc=cc,
                                       supersedes=last_preview,
-                                      headers={"Medium": "voice", **line_headers(text, start, end, cc)},
+                                      headers={"Medium": "voice", **line_headers(text, start, end, cc,
+                                                                                 self.owner_call)},
                                       call=self.msg_id,
                                       refusal=why), why
         fut = loop.run_in_executor(None, send)

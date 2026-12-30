@@ -232,3 +232,22 @@ def test_turn_times(monkeypatch):
     assert s._turn_times() == (10.0, 50.0)
     s.turn_start, s.turn_end = 30.0, 20.0
     assert s._turn_times() == (20.0, 20.0)
+
+
+def test_the_owners_turns_say_so(mailed, monkeypatch):
+    _stub(monkeypatch, {"Ears-Caller": "owner"})        # nobody but the bridge may say it
+    s = _session()
+    _mail(s)
+    s.owner_call = True
+    _mail(s)
+    s.guest_list = list
+    _mail(s)
+    assert [kw["headers"].get("Ears-Caller") for _, kw in mailed] == [None, "owner", "owner"]
+
+
+def test_the_owners_turn_with_no_ears_is_plain_mail_as_before(mailed, monkeypatch):
+    monkeypatch.setattr(calls, "call_facts", None)
+    s = _session()
+    s.owner_call = True
+    _mail(s)
+    assert mailed[0][1]["headers"] == {"Medium": "voice"}

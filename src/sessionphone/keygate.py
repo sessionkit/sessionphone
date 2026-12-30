@@ -363,6 +363,31 @@ def caller(account, msg_id: int, path: pathlib.Path, log: Callable[[str], None])
     return v
 
 
+_OWNER = re.compile(r"owner(?![\w'\u2019-])", re.IGNORECASE)
+
+
+def is_owner_note(note: str) -> bool:
+    """Does NOTE, which a person writes beside a key, call it the owner's? Its first word is
+    `owner`, as `link` writes it. `Owner's wife` and `owners club` are other people."""
+    return bool(_OWNER.match(note))
+
+
+LAST_SPECIAL = 9        # core's own contacts (self, info, device) have ids up to this
+
+
+def is_owner(account, chat_id: int, path: pathlib.Path, log: Callable[[str], None]) -> bool:
+    """Is the one person in chat CHAT_ID an owner: does their KEY stand on a line of PATH
+    whose note begins with the word `owner`? Whoever rang whom. A chat with more people, a key that
+    can't be read and any error are a no: then the call's words count as anybody's."""
+    try:
+        others = [c for c in account.get_chat_by_id(chat_id).get_contacts() if int(c.id) > LAST_SPECIAL]
+        fpr = contact_fingerprint(others[0]) if len(others) == 1 else None
+        return bool(fpr) and any(e.key == fpr and is_owner_note(e.note) for e in read_caller_entries(path))
+    except Exception as exc:  # noqa: BLE001 - who it is is not known, so it is not the owner
+        log(f"could not read whether the owner is on the call, so its words go as anybody's: {type(exc).__name__}: {exc}")
+        return False
+
+
 # ---- the pin pass and the one-time migration --------------------------------
 
 
@@ -406,7 +431,7 @@ def decide(account, entry: CallerEntry, unattended: bool, pin_how: str = PIN_HOW
     from a securejoin; any other line is left for an attended pin."""
     addr = entry.addr
     how = pin_how.format(addr=addr)
-    owner = entry.note.lower().startswith("owner")
+    owner = is_owner_note(entry.note)
     found = candidates(account, addr)
     if len(found) == 1:
         c, fpr = found[0]

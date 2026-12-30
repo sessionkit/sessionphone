@@ -305,7 +305,7 @@ def read_owner(path: pathlib.Path | None = None) -> str | None:
     """The address on the callers line whose note starts `owner` (what `link`
     and `bot install --owner` write), lowercased; None if there is none."""
     for e in read_caller_entries(path):
-        if e.note.lower().startswith("owner"):
+        if keygate.is_owner_note(e.note):
             return e.addr
     return None
 

@@ -1189,7 +1189,7 @@ def plan_channels(env: dict, owner: str | None = None, retry: str = INSTALL,
         if key is None:
             key = next((e.key for e in entries if e.addr == addr and e.key), None)
     else:
-        found = next((e for e in entries if e.note.lower().startswith("owner")), None)
+        found = next((e for e in entries if keygate.is_owner_note(e.note)), None)
         addr, came = (found.addr if found else None), f"the owner line of {callers}"
         key = found.key if found else None
     if not addr:

@@ -1,11 +1,13 @@
 """Who may ring the bot: an allowlist on every profile, failing closed, each
 approved caller bound to a key fingerprint."""
+import asyncio
+import pathlib
 import types
 
 import _keyfakes as kf
 import pytest
 
-from sessionphone import keygate
+from sessionphone import account, channels, keygate
 from sessionphone.bridge import calls
 
 BOB = "bob@example.org"
@@ -167,3 +169,65 @@ def test_two_keys_on_the_owner_address_at_the_upgrade_ring_neither(bridge):
     for n, who in enumerate((a, c)):
         ring(b, who, msg=20 + n)
         assert not started and "callers pin owner@example.org" in logged[-1]
+
+
+ME = kf.Contact(1, "me@example.org", kf.K1)
+
+
+def _in_chat(*people, fail=False):
+    def chat(_id):
+        if fail:
+            raise RuntimeError("rpc down")
+        return types.SimpleNamespace(get_contacts=lambda: list(people))
+    return types.SimpleNamespace(get_chat_by_id=chat)
+
+
+@pytest.mark.parametrize("people, note, fpr, owner", [
+    ([ME, kf.Contact(10, BOB, kf.K1)], "owner, joined 2026-12-28", kf.FPR_K1, True),
+    ([kf.Contact(10, "moved@example.org", kf.K1)], "Owner", kf.FPR_K1, True),      # the key decides, not the address
+    ([kf.Contact(10, BOB, kf.K1)], "Bob", kf.FPR_K1, False),                       # let in, and not the owner
+    ([kf.Contact(10, BOB, kf.K1)], "the owner's brother", kf.FPR_K1, False),
+    ([kf.Contact(10, BOB, kf.K1)], "Owner's wife", kf.FPR_K1, False),
+    ([kf.Contact(10, BOB, kf.K2)], "owner", kf.FPR_K1, False),                     # his address, another key
+    ([kf.Contact(10, BOB)], "owner", kf.FPR_K1, False),                            # no key at all
+    ([kf.Contact(10, BOB, kf.K1), kf.Contact(11, "eve@example.org", kf.K2)], "owner", kf.FPR_K1, False),
+    ([ME], "owner", kf.FPR_K1, False),                                             # nobody else in it
+])
+def test_the_owner_is_known_by_the_key_whoever_rang(tmp_path, people, note, fpr, owner):
+    pinned(tmp_path, fpr=fpr, note=note)
+    assert keygate.is_owner(_in_chat(*people), 12, tmp_path / "callers.txt", print) is owner
+
+
+def test_an_owner_who_cannot_be_read_is_not_the_owner(tmp_path):
+    logged = []
+    path = tmp_path / "callers.txt"
+    assert keygate.is_owner(_in_chat(kf.Contact(10, BOB, kf.K1)), 12, path, logged.append) is False     # no list
+    pinned(tmp_path, note="owner")
+    assert keygate.is_owner(_in_chat(fail=True), 12, path, logged.append) is False
+    assert keygate.is_owner(_in_chat(kf.Contact(10, BOB, kf.K1, vcard_error=RuntimeError("x"))), 12, path, logged.append) is False
+    assert len(logged) == 2 and all("\n" not in line for line in logged)
+
+
+@pytest.mark.parametrize("note", ["owner", "Bob"])
+def test_a_call_learns_at_its_start_whether_the_owner_is_on_it(tmp_path, monkeypatch, note):
+    pinned(tmp_path, note=note)
+    monkeypatch.setattr(calls, "CALLERS_FILE", tmp_path / "callers.txt")
+    monkeypatch.setattr(calls, "log", lambda *_a: None)
+    s = types.SimpleNamespace(account=_in_chat(kf.Contact(10, BOB, kf.K1)), chat_id=12, msg_id=None, _listed=lambda: None)
+    asyncio.run(calls.CallSession._names(s))
+    assert s.owner_call is (note == "owner")
+
+
+@pytest.mark.parametrize("note, owner", [
+    ("owner", True), ("Owner, Bea, joined 2030-06-09", True), ("owner: Bea", True), ("owner (both phones)", True),
+    ("Owner's wife", False), ("owner\u2019s wife", False), ("owners club", False), ("owner-in-law", False), ("owner2", False),
+    ("the owner", False), ("Bea", False), ("", False),
+])
+def test_an_owners_note_begins_with_that_word_alone(tmp_path, note, owner):
+    """Everywhere the same: the call's words, the alerts, the pin at the start and the bot's owner."""
+    assert keygate.is_owner_note(note) is owner
+    pinned(tmp_path, note=note)
+    assert account.read_owner(tmp_path / "callers.txt") == (BOB if owner else None)
+    assert channels.is_owner(channels.Entry("bea", BOB, note)) is owner
+    src = pathlib.Path(keygate.__file__).parent
+    assert not [p.name for p in src.rglob("*.py") if 'note.lower().startswith("owner' in p.read_text(encoding="utf-8")]

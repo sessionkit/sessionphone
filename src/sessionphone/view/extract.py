@@ -18,10 +18,21 @@ SAY = re.compile(r'mouth say\b[^"\n]*"((?:[^"\\]|\\.)*)"')
 REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.DOTALL)
 WINDOW = 1_000_000
 # What the user said, as a hook carried it: a heard line, or a line typed in chat.
-HEARD = re.compile(r"\[heard[^\]]*\][^\n]*\n(?:\[UNVERIFIED[^\n]*\n)?\(([^)]*)\) (.*?)\n\n---", re.DOTALL)
-CHAT = re.compile(r"\[mail\] \S+ \S+-chat \[private [^\]]*\] [^\n]*\n(.*?)\n\n---\nchat:[^\n]*\nfrom: (?!call)", re.DOTALL)
+# Every line of the mail is behind "> " and its subject in quotes, or, from an
+# older pager, neither.
+HEARD = re.compile(r"^\[heard[^\]]*\][^\n]*\n(?:\[(?:UNVERIFIED|ON A CALL)[^\n]*\n)?"
+                   r"(?P<mark>> )?\((?P<where>[^)]*)\) (?P<words>.*?)\n(?(mark)>)\n(?(mark)> )---",
+                   re.DOTALL | re.MULTILINE)
+CHAT = re.compile(r"^\[mail\] \S+ \S+-chat \"?\[private [^\]]*\] [^\n]*\n(?P<mark>> )?(?P<words>.*?)\n(?(mark)>)\n"
+                  r"(?(mark)> )---\n(?(mark)> )chat:[^\n]*\n(?(mark)> )from: (?!call)", re.DOTALL | re.MULTILINE)
 TASK_ID = re.compile(r"(?:ID|id|task-id)[:=>\s]+([a-z0-9]{6,12})\b")
 DONE = re.compile(r"<task-id>([a-z0-9]+)</task-id>.*?<status>(\w+)</status>", re.DOTALL)
+
+
+def words_of(m):
+    """The words a HEARD or CHAT match holds, without the pager's marks."""
+    words = m["words"]
+    return (re.sub(r"\n> ?", "\n", words) if m["mark"] else words).strip()
 
 
 def step_of(block):
@@ -112,14 +123,14 @@ def events_of(path):
                 att = d.get("attachment") or {}
                 if att.get("type") == "hook_additional_context":
                     for chunk in att.get("content") or []:
-                        for where, words in HEARD.findall(chunk):
+                        for m in HEARD.finditer(chunk):
                             close_steps()
                             events.append({"type": "heard", "t": d.get("timestamp", ""),
-                                           "where": where, "text": words.strip()})
-                        for words in CHAT.findall(chunk):
+                                           "where": m["where"], "text": words_of(m)})
+                        for m in CHAT.finditer(chunk):
                             close_steps()
                             events.append({"type": "heard", "t": d.get("timestamp", ""),
-                                           "where": "in chat", "text": words.strip()})
+                                           "where": "in chat", "text": words_of(m)})
                 continue
             if kind not in ("user", "assistant"):
                 continue

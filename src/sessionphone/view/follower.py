@@ -83,19 +83,24 @@ from sessionphone.view.extract import summary  # the same summary line the spike
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-# The pager's heard carry: a [heard ...] line, maybe an [UNVERIFIED ...] line,
+# The pager's heard carry: a [heard ...] line, maybe an [UNVERIFIED ...] line or,
+# on the owner's own call, an [ON A CALL ...] one,
 # then "(on the call) TEXT" up to the blank line before ---.
+# A pager since sessionmail's carry marks puts every line of the mail behind
+# "> ", so a mail that quotes such a line can't pass for one: all of it marked,
+# or none of it. A bare [heard ...] line is the pager's own either way.
 HEARD = re.compile(
-    r"^\[heard[^\n]*\n(?:\[UNVERIFIED[^\n]*\n)?\((on the call|in chat)\) ([^\n]*)\n\n---",
-    re.DOTALL | re.MULTILINE)
+    r"^\[heard[^\n]*\n(?:\[(?:UNVERIFIED|ON A CALL)[^\n]*\n)?"
+    r"(?P<mark>> )?\((?P<where>on the call|in chat)\) (?P<words>[^\n]*)\n(?(mark)>)\n(?(mark)> )---",
+    re.MULTILINE)
 
 # A line heard by a microphone (his AirPods, the room) has another form: the
 # device is named in the header, and the words are the ONE line under it (and
-# under the [UNVERIFIED ...] line). A line that starts with [ or ( is not his
-# words: a next header, or the call form above.
+# under the [UNVERIFIED ...] line), behind "> " or not. A line that starts with
+# [ or ( is not his words: a next header, or the call form above.
 HEARD_MIC = re.compile(
-    r"^\[heard(?: UNVERIFIED)? \d\d:\d\d(?::\d\d)? ([a-z][a-z0-9+-]{0,23})\] \((?:carry|ride)\)\n"
-    r"(?:\[UNVERIFIED[^\n]*\n)?([^\n\[(][^\n]*)$",
+    r"^\[heard(?: UNVERIFIED)? \d\d:\d\d(?::\d\d)? (?P<device>[a-z][a-z0-9+-]{0,23})\] \((?:carry|ride)\)\n"
+    r"(?:\[UNVERIFIED[^\n]*\n)?(?:> )?(?P<words>[^\n\[(>][^\n]*)$",
     re.MULTILINE)
 
 # The scrubber: a backstop behind the gate, on every text that leaves. One
@@ -162,13 +167,13 @@ def heard_of(content):
         if not isinstance(chunk, str):
             continue
         for m in HEARD.finditer(chunk):
-            text = m.group(2).strip()
+            text = m["words"].strip()
             if text:
-                out.append((m.group(1), text, True))
+                out.append((m["where"], text, True))
         for m in HEARD_MIC.finditer(chunk):
-            text = m.group(2).strip()
+            text = m["words"].strip()
             if text:
-                out.append(("by " + m.group(1), text, True))
+                out.append(("by " + m["device"], text, True))
     return out
 
 

@@ -4,7 +4,7 @@ README's "Before you upgrade, check each list" tells an operator three things
 before the key upgrade: add `# owner` to the owner's line, `chmod 600` the
 lists, and take care with one callers.txt shared by two bots. These tests feed
 the README's own example lines to the code's migration, so they fail if the
-code's owner rule (a note that starts `owner`) or its mode rule changes, or if
+code's owner rule (a note that starts with the word `owner`) or its mode rule changes, or if
 the README or the changelog fragment stops saying it.
 """
 import pathlib
@@ -80,14 +80,14 @@ def test_readme_owner_example_is_pinned_and_the_same_line_without_the_note_is_no
 
 
 def test_readme_names_the_codes_owner_prefix():
-    assert keygate.parse_caller_line(owner_example()).note.lower().startswith("owner")
-    assert "note starts `owner`" in " ".join(BEFORE.split())
+    assert keygate.is_owner_note(keygate.parse_caller_line(owner_example()).note)
+    assert "note starts with the word `owner`" in " ".join(BEFORE.split())
     assert "Add `# owner` to the owner's line before you upgrade" in " ".join(BEFORE.split())
 
 
 def test_channels_owner_line_is_the_name_owner_or_a_note_that_starts_owner():
     said = " ".join(CHANNELS_BEFORE.split())
-    assert "the one named `owner`, or one whose note starts `owner`" in said
+    assert "the one named `owner`, or one whose note starts with the word `owner`" in said
     assert "add `# owner` to it before you upgrade" in said
     p = pathlib.Path("channels.txt")
     named = channels.parse("owner  owner@relay.example\n", p)["owner"]

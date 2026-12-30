@@ -14,6 +14,24 @@ under the new version.
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-31
+
+### Fixed
+
+- The Session View goes on drawing what you say on a call, now that sessionmail
+  0.5.1 puts each line of a mail behind a `>`.
+
+### Changed
+
+- When you ring your own agent, it is told that the call comes from your paired
+  phone. It used to be told that nobody on a call could be believed, and many an
+  agent sent you to the keyboard when you asked it to fix something. What it
+  does on a call is yours to say, in your `CLAUDE.md`. It needs sessionmail
+  0.5.1.
+- Upgrade if your agent has a phone line: `uv tool upgrade sessionkit`, then
+  `sessionphone bot install`, and start your Claude session again. What is
+  already running keeps the old version until then.
+
 ## [0.5.1] - 2026-12-28
 
 ### Fixed

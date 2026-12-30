@@ -275,6 +275,7 @@ rule, a page rule):
 | `X-Delta-Chat-Channel` | the channel NAME the chat is listed as in `channels.txt`. For an address line it is set only while the chat's contact holds the key pinned on that line; `chat:N` lines are by chat id | M1-M4, only when the chat is listed |
 | `Medium: voice`, `X-Call-Preview` | as before | call mails |
 | `Ears-Kind`, `Ears-Source`, `Ears-Start`, `Ears-End`, `Ears-Rule`, `Ears-Said`, `Ears-Said-Asked`, `Ears-Said-Id` | a call's turn, when the bot's environment has sessionvoice's ears; the times and what the line says of each seat, for sessionmail's pager linger. `Ears-Start` and `Ears-End` only while a guest is on the call: with nobody else there every turn is for the seat that holds it, and wakes it | call turns |
+| `Ears-Caller: owner` | the one at the other end is the owner: their key stands on the `owner` line of `callers.txt`, whoever rang whom. sessionmail then tells the agent, above the words, that it is the owner's paired phone | the owner's call turns |
 | `X-Delta-Chat-Alert` | the alert's name: `channels-<reason>`, `owner-unpinned`, else `bot` | the bot's own alerts only. An alert carries no `X-Delta-Chat-Kind`; chat and call mail never carry this |
 
 **`X-Delta-Chat-Kind` is a contract with sessionmail's pager** (SM-1047):
@@ -1496,7 +1497,7 @@ guest, which is not a Delta send; see
 voice into a call that already passed a gate.
 
 **Before you upgrade, check the owner line.** In `channels.txt` the owner
-line is the one named `owner`, or one whose note starts `owner`. `link`,
+line is the one named `owner`, or one whose note starts with the word `owner`. `link`,
 `bot install` and `channels seed` write it named `owner`. If the owner's line
 has another NAME and no such note, add `# owner` to it before you upgrade.
 Otherwise every send to the owner is refused until a key is pinned by hand.
@@ -1615,7 +1616,7 @@ line, and only in a list it can migrate. Three things lock the owner
 out. Fix each one before the upgrade:
 
 - **The owner line needs its note.** The migration pins only the line whose
-  note starts `owner`. `sessionphone link` writes that note, and so does
+  note starts with the word `owner`. `sessionphone link` writes that note, and so does
   `bot install --owner`. A line written by hand, or by `callers add` with no
   `--note`, has none. Then after the upgrade nobody can ring until a key is
   pinned by hand. Add `# owner` to the owner's line before you upgrade:
@@ -1683,7 +1684,7 @@ starts it migrates `callers.txt` once, so the owner is not locked out:
 
 1. It keeps the original as `callers.txt.pre-keys` (0600, written once, never
    overwritten). Copying it back is the rollback.
-2. It pins the **owner line** (the one whose note starts `owner`, as `link`
+2. It pins the **owner line** (the one whose note starts with the word `owner`, as `link`
    writes it) when exactly one key contact has that address, and adds the
    marker line on top. Comments, notes and order are kept.
 3. It logs one summary, `keys: <file>: N pinned, N unpinned, N ambiguous`,

@@ -476,7 +476,7 @@ def settle_marker(path: pathlib.Path) -> None:
 def is_owner(entry: Entry) -> bool:
     """The owner line: NAME `owner`, or a note that starts `owner` (as `link`
     and `bot install` write it)."""
-    return entry.name == "owner" or entry.note.lower().startswith("owner")
+    return entry.name == "owner" or keygate.is_owner_note(entry.note)
 
 
 def decide(account, entry: Entry, unattended: bool) -> keygate.Decision:
